@@ -1,0 +1,60 @@
+import { pgSchema, uuid, text, boolean, timestamp, index, uniqueIndex, pgEnum, } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+export const authService = pgSchema("auth_service");
+export const roleEnum = pgEnum("role", [
+    "USER",
+    "CREATOR",
+    "ADMIN",
+    "SUPER_ADMIN",
+]);
+export const profileRoleEnum = pgEnum("profile_role", [
+    "ADULT",
+    "KID",
+    "TEEN",
+    "SENIOR",
+]);
+export const providerEnum = pgEnum("auth_provider", ['EMAIL', 'GOOGLE', 'FACEBOOK', 'APPLE', 'PHONE']);
+export const deviceTypeEnum = pgEnum("device_type", ['MOBILE', 'WEB', 'TV', 'TABLET', 'CONSOLE', 'UNKNOWN']);
+// ================= USERS =================
+export const Users = authService.table("auth_users", {
+    id: uuid("id")
+        .default(sql `gen_random_uuid()`)
+        .primaryKey(),
+    phone: text("phone").notNull(),
+    email: text("email"),
+    auth_provider: providerEnum("auth_provider").notNull().default("PHONE"),
+    dob: text("dob"),
+    role: roleEnum("role").notNull().default("USER"),
+    otp: text("otp"),
+    expiresAt: timestamp("expires_at"),
+    isVerified: boolean("is_verified").default(false),
+    isActive: boolean("is_active").default(true),
+    isDeleted: boolean("is_deleted").default(false),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+    phoneUnique: uniqueIndex("users_phone_unique").on(t.phone),
+    emailUnique: uniqueIndex("users_email_unique").on(t.email),
+    phoneIdx: index("users_phone_idx").on(t.phone),
+    otpIdx: index("users_otp_idx").on(t.otp),
+}));
+// ================= PROFILES =================
+export const profiles = authService.table("profiles", {
+    id: uuid("id")
+        .default(sql `gen_random_uuid()`)
+        .primaryKey(),
+    userId: uuid("user_id")
+        .notNull()
+        .references(() => Users.id, { onDelete: "cascade" }),
+    profileName: text("profile_name").notNull(),
+    profileImg: text("profile_img"),
+    profile_role: profileRoleEnum("profile_role").notNull().default("ADULT"),
+    device_type: deviceTypeEnum("device_type").notNull().default("UNKNOWN"),
+    genresIds: uuid("genres_ids").array().default([]),
+    languagesIds: uuid("languages_ids").array().default([]),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+    userIdx: index("profiles_user_idx").on(t.userId),
+}));
+//# sourceMappingURL=schema.js.map

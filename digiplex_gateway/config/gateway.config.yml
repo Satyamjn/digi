@@ -1,0 +1,224 @@
+http:
+  port: 8080
+
+admin:
+  port: 9876
+  host: localhost
+
+apiEndpoints:
+  admin:
+    paths: '/admin/*'
+  upload:
+    paths: '/upload/*'
+  auth:
+    paths: '/auth/*'
+  user:
+    paths: '/user/*'
+  subscription:
+    paths: '/subscription/*'
+  video:
+    paths: '/video/*'
+  streaming:
+    paths: '/streaming/*'
+
+serviceEndpoints:
+  adminService:
+    url: 'http://admin-service:3007'
+  uploadService:
+    url: 'http://upload-service:3006'
+  authService:
+    url: 'http://auth-service:3001'
+  userService:
+    url: 'http://user-service:3002'
+  subscriptionService:
+    url: 'http://subscription-service:3003'
+  videoService:
+    url: 'http://video-service:3004'
+  streamingService:
+    url: 'http://streaming-service:3005'
+
+policies:
+  - basic-auth
+  - cors
+  - expression
+  - key-auth
+  - log
+  - oauth2
+  - proxy
+  - rate-limit
+
+pipelines:
+  adminPipeline:
+    apiEndpoints:
+      - admin
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: adminService
+              changeOrigin: true
+
+  uploadPipeline:
+    apiEndpoints:
+      - upload
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: uploadService
+              changeOrigin: true
+
+  authPipeline:
+    apiEndpoints:
+      - auth
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: authService
+              changeOrigin: true
+
+  userPipeline:
+    apiEndpoints:
+      - user
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: userService
+              changeOrigin: true
+
+  subscriptionPipeline:
+    apiEndpoints:
+      - subscription
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: subscriptionService
+              changeOrigin: true
+
+  videoPipeline:
+    apiEndpoints:
+      - video
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: videoService
+              changeOrigin: true
+
+  streamingPipeline:
+    apiEndpoints:
+      - streaming
+    policies:
+      - cors:
+          - action:
+              origin:
+                - "http://localhost:5173"
+                - "http://digiiplex.local"
+                - "http://admin.digiiplex.local"
+                - "http://superadmin.digiiplex.local"
+                - "http://creator.digiiplex.local"
+                - "http://digiiplex.com"
+                - "http://admin.digiiplex.com"
+                - "http://superadmin.digiiplex.com"
+                - "http://creator.digiiplex.com"
+              methods: "GET,HEAD,PUT,PATCH,POST,DELETE"
+              allowedHeaders: "Content-Type, Authorization"
+              credentials: true
+              optionsSuccessStatus: 200
+      - proxy:
+          - action:
+              serviceEndpoint: streamingService
+              changeOrigin: true
