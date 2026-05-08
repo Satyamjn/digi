@@ -16,7 +16,7 @@ router.patch("/media/:id/publish", authMiddleware, uploadController.publishUploa
 router.patch("/media/:id/schedule-publish", authMiddleware, uploadController.schedulePublish);
 router.patch("/media/:id/cancel-scheduled-publish", authMiddleware, uploadController.cancelScheduledPublish);
 router.patch("/media/:id/reject", authMiddleware, uploadController.rejectUpload);
-
+// router.post  ("/media/multipart/batch-signed-urls", authenticate, .getBatchSignedUrls); //new
 // Shows
 router.post("/shows", authMiddleware, uploadController.createShow);
 router.get("/shows", authMiddleware, uploadController.getAllShows);

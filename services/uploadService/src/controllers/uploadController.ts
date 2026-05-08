@@ -64,18 +64,26 @@ const AUDIO_ONLY_KINDS: ContentKind[] = ["MUSIC_TRACK"];
 const HAS_TRAILER: ContentKind[] = ["MOVIE", "SHORT", "STANDUP", "PODCAST_EP"];
 const REQUIRES_SHOW: ContentKind[] = ["EPISODE", "MUSIC_TRACK"];
 
-// ── Upload tuning ────────────────────────────────────────────────────────────
-// Chunk size: 8 MB — sweet spot for speed + reliability.
-// S3 min part size is 5 MB; 8 MB keeps part count low (max 10,000 parts →
-// supports files up to 80 GB) and roundtrips short so retries are cheap.
-const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB
-const PARALLEL_CHUNKS = 6;                // concurrent chunk uploads per file
-const PRESIGNED_URL_EXPIRY = 7200;        // 2 hours (long enough for slow connections)
+
+// ---------------------------------------->old true --------------------->
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; 
+const PARALLEL_CHUNKS = 6;                
+const PRESIGNED_URL_EXPIRY = 7200;       
 const UPLOAD_SESSION_EXPIRY_HOURS = 24;
 const MAX_PARTS_PER_REQUEST = 1000;
 
 const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
 
+// -------------------------------------------------old true end ---------------->
+// const CHUNK_SIZE_BYTES         = 16 * 1024 * 1024;  // 16 MB (was 8 MB)
+// const PARALLEL_CHUNKS          = 8;                  // same as frontend
+// const PRESIGNED_URL_EXPIRY     = 7200;               // 2 hours
+// const UPLOAD_SESSION_EXPIRY_HOURS = 24;
+// const MAX_PARTS_PER_REQUEST    = 1000;
+// const MAX_BATCH_URL_SIZE       = 500;               // max parts per batch request
+ 
+// const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
+ 
 // ─── Storage Context Resolver ───────────────────────────────────────────────
 const resolveStorageContext = async (
   creatorId: string,
@@ -179,6 +187,7 @@ const initiateThumbnailUpload = async (ctx: StoragePathContext) => {
 };
 
 // ─── S3 Cleanup Helper ──────────────────────────────────────────────────────
+
 const deleteFolderByPrefix = async (prefix: string) => {
   let continuationToken: string | undefined;
   let deletedCount = 0;
@@ -533,6 +542,61 @@ export const getWebSeriesProcessingStatusById = asyncHandler(
     );
   },
 );
+
+// new start 
+// export const getBatchSignedUrls = asyncHandler(async (req: Request, res: Response) => {
+//   const { key, s3UploadId, partNumbers } = req.body;
+ 
+//   if (!key || !s3UploadId || !Array.isArray(partNumbers) || partNumbers.length === 0) {
+//     throw new ApiError(HTTP_STATUS.BAD_REQUEST, "key, s3UploadId, and partNumbers[] are required");
+//   }
+ 
+//   if (partNumbers.length > MAX_BATCH_URL_SIZE) {
+//     throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Maximum ${MAX_BATCH_URL_SIZE} parts per batch request`);
+//   }
+ 
+//   // Validate all part numbers
+//   for (const pn of partNumbers) {
+//     const n = Number(pn);
+//     if (!Number.isInteger(n) || n < 1 || n > 10000) {
+//       throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Invalid partNumber: ${pn}. Must be 1–10000`);
+//     }
+//   }
+ 
+//   console.log(`[batchSignedUrls] Generating ${partNumbers.length} URLs for key: ${key}`);
+//   const t0 = Date.now();
+ 
+//   // Generate ALL presigned URLs in parallel (Promise.all)
+//   const urlEntries = await Promise.all(
+//     partNumbers.map(async (partNumber) => {
+//       const command = new UploadPartCommand({
+//         Bucket:   S3_CREDENTIAL.S3_BUCKET,
+//         Key:      key,
+//         UploadId: s3UploadId,
+//         PartNumber: Number(partNumber),
+//       });
+//       const url = await getSignedUrl(s3, command, { expiresIn: PRESIGNED_URL_EXPIRY });
+//       return [String(partNumber), url] as [string, string];
+//     }),
+//   );
+ 
+//   const urls = Object.fromEntries(urlEntries);
+//   const elapsed = Date.now() - t0;
+ 
+//   console.log(`[batchSignedUrls] Generated ${partNumbers.length} URLs in ${elapsed}ms`);
+ 
+//   return res.status(HTTP_STATUS.OK).json(
+//     new ApiResponse(HTTP_STATUS.OK, "Batch signed URLs generated", {
+//       urls,        // { "1": "https://...", "2": "https://...", ... }
+//       count:    partNumbers.length,
+//       expiresIn: PRESIGNED_URL_EXPIRY,
+//       generatedInMs: elapsed,
+//     }),
+//   );
+// });
+
+// end
+
 
 // ─── Upload Controller ──────────────────────────────────────────────────────
 export const createUpload = asyncHandler(
