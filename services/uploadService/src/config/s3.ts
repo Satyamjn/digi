@@ -8,28 +8,12 @@ export const s3 = new S3Client({
     accessKeyId: S3_CREDENTIAL.S3_ACCESS_KEY as string,
     secretAccessKey: S3_CREDENTIAL.S3_SECRET_KEY as string,
   },
-  // new
-  // forcePathStyle: true,
-  //   useAccelerateEndpoint: process.env.S3_ACCELERATION_ENABLED === "true",
-  //   requestHandler: {
-  //   connectionTimeout: 3000,
-  //   socketTimeout:     120000,
-  // },
-  //new end
+
   
 });
 
 
-// new
-// export const s3Accelerated = new S3Client({
-//   region:      S3_CREDENTIAL.S3_REGION,
-//   credentials: {
-//     accessKeyId:     S3_CREDENTIAL.S3_ACCESS_KEY,
-//     secretAccessKey: S3_CREDENTIAL.S3_SECRET_KEY,
-//   },
-//   useAccelerateEndpoint: true, 
-// });
-// new end
+
 
 export const setBucketCors = async () => {
   try {

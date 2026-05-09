@@ -66,7 +66,7 @@ const REQUIRES_SHOW: ContentKind[] = ["EPISODE", "MUSIC_TRACK"];
 
 
 // ---------------------------------------->old true --------------------->
-const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; 
+const CHUNK_SIZE_BYTES = 16 * 1024 * 1024;
 const PARALLEL_CHUNKS = 6;                
 const PRESIGNED_URL_EXPIRY = 7200;       
 const UPLOAD_SESSION_EXPIRY_HOURS = 24;
@@ -85,6 +85,7 @@ const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
 // const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
  
 // ─── Storage Context Resolver ───────────────────────────────────────────────
+
 const resolveStorageContext = async (
   creatorId: string,
   uploadId: string,
@@ -544,56 +545,54 @@ export const getWebSeriesProcessingStatusById = asyncHandler(
 );
 
 // new start 
-// export const getBatchSignedUrls = asyncHandler(async (req: Request, res: Response) => {
-//   const { key, s3UploadId, partNumbers } = req.body;
- 
-//   if (!key || !s3UploadId || !Array.isArray(partNumbers) || partNumbers.length === 0) {
-//     throw new ApiError(HTTP_STATUS.BAD_REQUEST, "key, s3UploadId, and partNumbers[] are required");
-//   }
- 
-//   if (partNumbers.length > MAX_BATCH_URL_SIZE) {
-//     throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Maximum ${MAX_BATCH_URL_SIZE} parts per batch request`);
-//   }
- 
-//   // Validate all part numbers
-//   for (const pn of partNumbers) {
-//     const n = Number(pn);
-//     if (!Number.isInteger(n) || n < 1 || n > 10000) {
-//       throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Invalid partNumber: ${pn}. Must be 1–10000`);
-//     }
-//   }
- 
-//   console.log(`[batchSignedUrls] Generating ${partNumbers.length} URLs for key: ${key}`);
-//   const t0 = Date.now();
- 
-//   // Generate ALL presigned URLs in parallel (Promise.all)
-//   const urlEntries = await Promise.all(
-//     partNumbers.map(async (partNumber) => {
-//       const command = new UploadPartCommand({
-//         Bucket:   S3_CREDENTIAL.S3_BUCKET,
-//         Key:      key,
-//         UploadId: s3UploadId,
-//         PartNumber: Number(partNumber),
-//       });
-//       const url = await getSignedUrl(s3, command, { expiresIn: PRESIGNED_URL_EXPIRY });
-//       return [String(partNumber), url] as [string, string];
-//     }),
-//   );
- 
-//   const urls = Object.fromEntries(urlEntries);
-//   const elapsed = Date.now() - t0;
- 
-//   console.log(`[batchSignedUrls] Generated ${partNumbers.length} URLs in ${elapsed}ms`);
- 
-//   return res.status(HTTP_STATUS.OK).json(
-//     new ApiResponse(HTTP_STATUS.OK, "Batch signed URLs generated", {
-//       urls,        // { "1": "https://...", "2": "https://...", ... }
-//       count:    partNumbers.length,
-//       expiresIn: PRESIGNED_URL_EXPIRY,
-//       generatedInMs: elapsed,
-//     }),
-//   );
-// });
+export const getBatchSignedUrls = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { key, s3UploadId, partNumbers } = req.body;
+
+    if (!key || !s3UploadId || !Array.isArray(partNumbers) || partNumbers.length === 0) {
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "key, s3UploadId, and partNumbers[] are required");
+    }
+
+    if (partNumbers.length > 500) {
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Maximum 500 parts per batch request");
+    }
+
+    for (const pn of partNumbers) {
+      const n = Number(pn);
+      if (!Number.isInteger(n) || n < 1 || n > 10000) {
+        throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Invalid partNumber: ${pn}`);
+      }
+    }
+
+    console.log(`[batchSignedUrls] Generating ${partNumbers.length} URLs for key: ${key}`);
+    const t0 = Date.now();
+
+    // Saare URLs ek saath parallel generate karo
+    const urlEntries = await Promise.all(
+      partNumbers.map(async (partNumber: number) => {
+        const command = new UploadPartCommand({
+          Bucket: S3_CREDENTIAL.S3_BUCKET,
+          Key: key,
+          UploadId: s3UploadId,
+          PartNumber: Number(partNumber),
+        });
+        const url = await getSignedUrl(s3, command, { expiresIn: PRESIGNED_URL_EXPIRY });
+        return [String(partNumber), url] as [string, string];
+      }),
+    );
+
+    const urls = Object.fromEntries(urlEntries);
+    console.log(`[batchSignedUrls] Generated ${partNumbers.length} URLs in ${Date.now() - t0}ms`);
+
+    return res.status(HTTP_STATUS.OK).json(
+      new ApiResponse(HTTP_STATUS.OK, "Batch signed URLs generated", {
+        urls,
+        count: partNumbers.length,
+        expiresIn: PRESIGNED_URL_EXPIRY,
+      }),
+    );
+  },
+);
 
 // end
 
@@ -817,6 +816,119 @@ export const getMultipartSignedUrl = asyncHandler(
   },
 );
 
+// export const completeMultipartUpload = asyncHandler(
+//   async (req: Request, res: Response) => {
+//     const { key, s3UploadId, parts, uploadId, assetRole } = req.body;
+
+//     if (!key || !s3UploadId || !parts || !uploadId || !assetRole) {
+//       throw new ApiError(
+//         HTTP_STATUS.BAD_REQUEST,
+//         "key, s3UploadId, parts, uploadId and assetRole are required",
+//       );
+//     }
+
+//     const sortedParts = [...parts].sort((a, b) => a.PartNumber - b.PartNumber);
+
+//     const upload = await db.query.uploads.findFirst({ where: eq(uploads.id, uploadId) });
+//     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
+
+//     const kind = (upload.contentKind ?? "MOVIE") as ContentKind;
+
+//     console.log(
+//       `[completeMultipart] Completing upload for ${uploadId}/${assetRole} with ${sortedParts.length} parts`,
+//     );
+
+//     await s3.send(
+//       new CompleteMultipartUploadCommand({
+//         Bucket: S3_CREDENTIAL.S3_BUCKET,
+//         Key: key,
+//         UploadId: s3UploadId,
+//         MultipartUpload: { Parts: sortedParts },
+//       }),
+//     );
+
+//     const fileUrl = buildS3FileUrl(key);
+
+//     const ctx = await resolveStorageContext(
+//       upload.creatorId, upload.id, upload.title, upload.type ?? null,
+//       upload.genreId ?? null, upload.showId ?? null,
+//       upload.seasonNumber ?? null, upload.episodeNumber ?? null,
+//     );
+//     const processingPrefix = buildProcessingPrefix(ctx, assetRole as "MAIN" | "TRAILER");
+
+//     const [updatedAsset] = await db
+//       .update(uploadAssets)
+//       .set({ status: "UPLOADED", updatedAt: new Date() })
+//       .where(
+//         and(
+//           eq(uploadAssets.uploadId, uploadId),
+//           eq(uploadAssets.assetRole, assetRole),
+//         ),
+//       )
+//       .returning();
+
+//     if (!updatedAsset) {
+//       throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload asset record not found");
+//     }
+
+//     await db
+//       .update(uploads)
+//       .set({ updatedAt: new Date() })
+//       .where(eq(uploads.id, uploadId));
+
+//     const jobPriority = assetRole === "MAIN" ? 1 : 5;
+//     const jobName = isAudioOnly(kind) ? "convert-audio-hls" : "convert-to-hls";
+
+//     const queueJob = await videoQueue.add(
+//       jobName,
+//       {
+//         fileUrl,
+//         uploadId,
+//         uploadAssetId: updatedAsset.id,
+//         sourceKey: key,
+//         assetRole,
+//         processingPrefix,
+//         contentKind: kind,
+//         showId: upload.showId ?? null,
+//         seasonNumber: upload.seasonNumber ?? null,
+//         episodeNumber: upload.episodeNumber ?? null,
+//         processingConfig: {
+//           parallelTranscodes: 4,
+//           parallelUploads: 8, // matches worker MAX_PARALLEL_UPLOADS
+//         },
+//       },
+//       {
+//         jobId: `${uploadId}_${assetRole}`,
+//         priority: jobPriority,
+//         removeOnComplete: 100,
+//         removeOnFail: 500,
+//         attempts: 3,
+//         backoff: { type: "exponential", delay: 5000 },
+//       },
+//     );
+
+//     console.log(
+//       `[completeMultipart] Transcoding job queued: ${queueJob.id}`,
+//       `\n  Upload: ${uploadId}`,
+//       `\n  Asset: ${assetRole}`,
+//       `\n  Priority: ${jobPriority}`,
+//       `\n  Parts: ${sortedParts.length}`,
+//     );
+
+//     return res.status(HTTP_STATUS.OK).json(
+//       new ApiResponse(HTTP_STATUS.OK, "Upload complete, transcoding queued", {
+//         fileUrl,
+//         jobId: queueJob.id,
+//         uploadAssetId: updatedAsset.id,
+//         processingPrefix,
+//         contentKind: kind,
+//         assetRole,
+//         partsCount: sortedParts.length,
+//       }),
+//     );
+//   },
+// );
+
 export const completeMultipartUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const { key, s3UploadId, parts, uploadId, assetRole } = req.body;
@@ -828,23 +940,72 @@ export const completeMultipartUpload = asyncHandler(
       );
     }
 
-    const sortedParts = [...parts].sort((a, b) => a.PartNumber - b.PartNumber);
+    // ── FIX 1: Validate parts array ─────────────────────────────────────
+    if (!Array.isArray(parts) || parts.length === 0) {
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "parts must be a non-empty array");
+    }
 
-    const upload = await db.query.uploads.findFirst({ where: eq(uploads.id, uploadId) });
+    // ── FIX 2: Null ETag check (CORS issue se aata hai) ──────────────────
+    const nullEtagParts = parts.filter(
+      (p: any) => !p.ETag || p.ETag === "null" || p.ETag === ""
+    );
+    if (nullEtagParts.length > 0) {
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        `${nullEtagParts.length} parts mein ETag null hai. ` +
+        `S3 CORS mein ExposeHeaders: ["ETag"] check karo. ` +
+        `Parts: ${nullEtagParts.map((p: any) => p.PartNumber).join(", ")}`
+      );
+    }
+
+    // ── FIX 3: Duplicate PartNumber deduplication (resume bug) ───────────
+    // Agar same PartNumber multiple times aaye (pause/resume), latest rakhte hain
+    const partsMap = new Map<number, { PartNumber: number; ETag: string }>();
+    for (const part of parts) {
+      const pn = Number(part.PartNumber);
+      if (!Number.isInteger(pn) || pn < 1 || pn > 10000) {
+        throw new ApiError(
+          HTTP_STATUS.BAD_REQUEST,
+          `Invalid PartNumber: ${part.PartNumber}`
+        );
+      }
+      partsMap.set(pn, { PartNumber: pn, ETag: part.ETag });
+    }
+
+    const dedupedParts = Array.from(partsMap.values())
+      .sort((a, b) => a.PartNumber - b.PartNumber);
+
+    // ── FIX 4: Sequential PartNumbers check ──────────────────────────────
+    // S3 requires parts to be sequential (1, 2, 3...) with no gaps
+    for (let i = 0; i < dedupedParts.length; i++) {
+      if (dedupedParts[i].PartNumber !== i + 1) {
+        throw new ApiError(
+          HTTP_STATUS.BAD_REQUEST,
+          `Parts sequence mein gap hai. Expected part ${i + 1}, ` +
+          `got ${dedupedParts[i].PartNumber}. ` +
+          `Total unique parts: ${dedupedParts.length}`
+        );
+      }
+    }
+
+    console.log(
+      `[completeMultipart] uploadId: ${uploadId} | assetRole: ${assetRole} | ` +
+      `original parts: ${parts.length} | deduped parts: ${dedupedParts.length}`
+    );
+
+    const upload = await db.query.uploads.findFirst({
+      where: eq(uploads.id, uploadId)
+    });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     const kind = (upload.contentKind ?? "MOVIE") as ContentKind;
-
-    console.log(
-      `[completeMultipart] Completing upload for ${uploadId}/${assetRole} with ${sortedParts.length} parts`,
-    );
 
     await s3.send(
       new CompleteMultipartUploadCommand({
         Bucket: S3_CREDENTIAL.S3_BUCKET,
         Key: key,
         UploadId: s3UploadId,
-        MultipartUpload: { Parts: sortedParts },
+        MultipartUpload: { Parts: dedupedParts },
       }),
     );
 
@@ -855,7 +1016,9 @@ export const completeMultipartUpload = asyncHandler(
       upload.genreId ?? null, upload.showId ?? null,
       upload.seasonNumber ?? null, upload.episodeNumber ?? null,
     );
-    const processingPrefix = buildProcessingPrefix(ctx, assetRole as "MAIN" | "TRAILER");
+    const processingPrefix = buildProcessingPrefix(
+      ctx, assetRole as "MAIN" | "TRAILER"
+    );
 
     const [updatedAsset] = await db
       .update(uploadAssets)
@@ -883,19 +1046,16 @@ export const completeMultipartUpload = asyncHandler(
     const queueJob = await videoQueue.add(
       jobName,
       {
-        fileUrl,
-        uploadId,
+        fileUrl, uploadId,
         uploadAssetId: updatedAsset.id,
-        sourceKey: key,
-        assetRole,
-        processingPrefix,
+        sourceKey: key, assetRole, processingPrefix,
         contentKind: kind,
         showId: upload.showId ?? null,
         seasonNumber: upload.seasonNumber ?? null,
         episodeNumber: upload.episodeNumber ?? null,
         processingConfig: {
           parallelTranscodes: 4,
-          parallelUploads: 8, // matches worker MAX_PARALLEL_UPLOADS
+          parallelUploads: 8,
         },
       },
       {
@@ -909,11 +1069,7 @@ export const completeMultipartUpload = asyncHandler(
     );
 
     console.log(
-      `[completeMultipart] Transcoding job queued: ${queueJob.id}`,
-      `\n  Upload: ${uploadId}`,
-      `\n  Asset: ${assetRole}`,
-      `\n  Priority: ${jobPriority}`,
-      `\n  Parts: ${sortedParts.length}`,
+      `[completeMultipart] Job queued: ${queueJob.id} | parts: ${dedupedParts.length}`
     );
 
     return res.status(HTTP_STATUS.OK).json(
@@ -924,7 +1080,7 @@ export const completeMultipartUpload = asyncHandler(
         processingPrefix,
         contentKind: kind,
         assetRole,
-        partsCount: sortedParts.length,
+        partsCount: dedupedParts.length,
       }),
     );
   },

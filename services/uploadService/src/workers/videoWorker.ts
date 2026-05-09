@@ -235,7 +235,7 @@ const transcodeVideoVariant = (
         "-c:v",
         "libx264",
         "-preset",
-        "veryfast",
+        "ultrafast",
         "-profile:v",
         "main",
         "-crf",
@@ -644,12 +644,20 @@ const worker = new Worker(
       });
       console.log(`[worker] Downloading: ${fileUrl}`);
 
+      // const response = await axios({
+      //   url: fileUrl,
+      //   method: "GET",
+      //   responseType: "stream",
+      //   timeout: 300000,
+      // });
       const response = await axios({
-        url: fileUrl,
-        method: "GET",
-        responseType: "stream",
-        timeout: 300000,
-      });
+  url: fileUrl,
+  method: "GET",
+  responseType: "stream",
+  timeout: 1800000, // 30 min
+  maxContentLength: Infinity,
+  maxBodyLength: Infinity,
+});
 
       const writer = fs.createWriteStream(inputPath);
       response.data.pipe(writer);
