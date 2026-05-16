@@ -22,6 +22,7 @@ import {
   buildOriginalAudioKey,
   buildOriginalThumbnailKey,
   buildProcessingPrefix,
+  toSlug,
   StoragePathContext,
 } from "../utils/storagePath.js";
 import {
@@ -64,27 +65,20 @@ const AUDIO_ONLY_KINDS: ContentKind[] = ["MUSIC_TRACK"];
 const HAS_TRAILER: ContentKind[] = ["MOVIE", "SHORT", "STANDUP", "PODCAST_EP"];
 const REQUIRES_SHOW: ContentKind[] = ["EPISODE", "MUSIC_TRACK"];
 
-
-// ---------------------------------------->old true --------------------->
 const CHUNK_SIZE_BYTES = 16 * 1024 * 1024;
-const PARALLEL_CHUNKS = 6;                
-const PRESIGNED_URL_EXPIRY = 7200;       
+const PARALLEL_CHUNKS = 6;
+const PRESIGNED_URL_EXPIRY = 7200;
 const UPLOAD_SESSION_EXPIRY_HOURS = 24;
 const MAX_PARTS_PER_REQUEST = 1000;
 
 const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
 
-// -------------------------------------------------old true end ---------------->
-// const CHUNK_SIZE_BYTES         = 16 * 1024 * 1024;  // 16 MB (was 8 MB)
-// const PARALLEL_CHUNKS          = 8;                  // same as frontend
-// const PRESIGNED_URL_EXPIRY     = 7200;               // 2 hours
-// const UPLOAD_SESSION_EXPIRY_HOURS = 24;
-// const MAX_PARTS_PER_REQUEST    = 1000;
-// const MAX_BATCH_URL_SIZE       = 500;               // max parts per batch request
- 
-// const isAudioOnly = (kind: ContentKind) => AUDIO_ONLY_KINDS.includes(kind);
- 
-// ─── Storage Context Resolver ───────────────────────────────────────────────
+// ─── Storage Context Resolver ────────────────────────────────────────────────
+//
+//  FIX 1: Return object fields match StoragePathContext exactly:
+//          contentType  (was: category)
+//          contentTitle (was: movieTitle)
+//
 
 const resolveStorageContext = async (
   creatorId: string,
@@ -95,6 +89,7 @@ const resolveStorageContext = async (
   showId?: string | null,
   seasonNumber?: number | null,
   episodeNumber?: number | null,
+  version?: number,
 ): Promise<StoragePathContext> => {
   const user = await db.query.Users.findFirst({
     where: eq(Users.id, creatorId),
@@ -111,6 +106,7 @@ const resolveStorageContext = async (
     if (genre) genreName = genre.name;
   }
 
+  // FIX: webseries episode ke liye title = show title (folder grouping ke liye)
   let resolvedTitle = title;
   if (showId) {
     const show = await db.query.shows.findFirst({
@@ -121,18 +117,19 @@ const resolveStorageContext = async (
   }
 
   return {
+    creatorId,
     creatorEmail: user.email as string,
-    category: type ?? "uncategorized",
+    contentType: type ?? "uncategorized", // FIX: was `category`
     genreName,
-    movieTitle: resolvedTitle,
+    contentTitle: resolvedTitle, // FIX: was `movieTitle`
     uploadId,
-    showId: showId ?? null,
+    version: version ?? 1,
     seasonNumber: seasonNumber ?? null,
     episodeNumber: episodeNumber ?? null,
   };
 };
 
-// ─── S3 Multipart Upload Helpers ───────────────────────────────────────────
+// ─── S3 Multipart Upload Helpers ────────────────────────────────────────────
 const initiateVideoMultipart = async (
   ctx: StoragePathContext,
   assetRole: "MAIN" | "TRAILER",
@@ -147,7 +144,7 @@ const initiateVideoMultipart = async (
       uploadId: ctx.uploadId,
       assetRole,
       creatorEmail: ctx.creatorEmail,
-      contentTitle: ctx.movieTitle,
+      contentTitle: ctx.contentTitle, // FIX: was ctx.movieTitle
     },
   });
   const response = await s3.send(command);
@@ -165,7 +162,7 @@ const initiateAudioMultipart = async (ctx: StoragePathContext) => {
       uploadId: ctx.uploadId,
       assetRole: "MAIN",
       creatorEmail: ctx.creatorEmail,
-      contentTitle: ctx.movieTitle,
+      contentTitle: ctx.contentTitle, // FIX: was ctx.movieTitle
     },
   });
   const response = await s3.send(command);
@@ -187,8 +184,7 @@ const initiateThumbnailUpload = async (ctx: StoragePathContext) => {
   return { presignedUrl, fileUrl: buildCdnFileUrl(key), key };
 };
 
-// ─── S3 Cleanup Helper ──────────────────────────────────────────────────────
-
+// ─── S3 Cleanup Helper ───────────────────────────────────────────────────────
 const deleteFolderByPrefix = async (prefix: string) => {
   let continuationToken: string | undefined;
   let deletedCount = 0;
@@ -225,13 +221,15 @@ const deleteFolderByPrefix = async (prefix: string) => {
       : undefined;
   } while (continuationToken);
 
-  console.log(`[cleanup] Deleted ${deletedCount} objects with prefix: ${prefix}`);
+  console.log(
+    `[cleanup] Deleted ${deletedCount} objects with prefix: ${prefix}`,
+  );
   return deletedCount;
 };
 
-// ─── Types for Grouped Responses ────────────────────────────────────────────
+// ─── Types for Grouped Responses ─────────────────────────────────────────────
 type UploadWithAssets = typeof uploads.$inferSelect & {
-  assets: typeof uploadAssets.$inferSelect[];
+  assets: (typeof uploadAssets.$inferSelect)[];
 };
 
 type SeasonGroup = {
@@ -265,7 +263,7 @@ type ShowProcessingGroup = typeof shows.$inferSelect & {
   seasons: ProcessingSeasonGroup[];
 };
 
-// ─── Show Helpers ───────────────────────────────────────────────────────────
+// ─── Show Helpers ────────────────────────────────────────────────────────────
 const buildShowDetailPayload = async (
   showId: string,
 ): Promise<ShowDetailGroup> => {
@@ -290,18 +288,18 @@ const buildShowDetailPayload = async (
 
   const episodeAssets = episodeIds.length
     ? await db
-        .select()
-        .from(uploadAssets)
-        .where(
-          and(
-            inArray(uploadAssets.uploadId, episodeIds),
-            eq(uploadAssets.deletedFlg, false),
-          ),
-        )
+      .select()
+      .from(uploadAssets)
+      .where(
+        and(
+          inArray(uploadAssets.uploadId, episodeIds),
+          eq(uploadAssets.deletedFlg, false),
+        ),
+      )
     : [];
 
   const assetsByEpisodeId = episodeAssets.reduce<
-    Record<string, typeof uploadAssets.$inferSelect[]>
+    Record<string, (typeof uploadAssets.$inferSelect)[]>
   >((acc, asset) => {
     (acc[asset.uploadId] ??= []).push(asset);
     return acc;
@@ -336,7 +334,11 @@ const buildShowDetailPayload = async (
     }))
     .sort((a, b) => a.seasonNumber - b.seasonNumber);
 
-  return { ...show, totalSeasons: show.totalSeasons ?? seasons.length, seasons };
+  return {
+    ...show,
+    totalSeasons: show.totalSeasons ?? seasons.length,
+    seasons,
+  };
 };
 
 const buildShowProcessingStatusPayload = async (
@@ -363,26 +365,33 @@ const buildShowProcessingStatusPayload = async (
 
   const episodeAssets = episodeIds.length
     ? await db
-        .select()
-        .from(uploadAssets)
-        .where(
-          and(
-            inArray(uploadAssets.uploadId, episodeIds),
-            eq(uploadAssets.deletedFlg, false),
-          ),
-        )
+      .select()
+      .from(uploadAssets)
+      .where(
+        and(
+          inArray(uploadAssets.uploadId, episodeIds),
+          eq(uploadAssets.deletedFlg, false),
+        ),
+      )
     : [];
 
   const queueJobs = await videoQueue.getJobs([
-    "active", "waiting", "delayed", "prioritized", "completed", "failed",
+    "active",
+    "waiting",
+    "delayed",
+    "prioritized",
+    "completed",
+    "failed",
   ]);
 
+  // FIX: key format consistent — colon separator everywhere
+  // set mein bhi `uploadId:assetRole`, get mein bhi `uploadId:assetRole`
   const latestJobByKey = new Map<string, (typeof queueJobs)[number]>();
   for (const job of queueJobs) {
     const uploadId = job.data?.uploadId as string | undefined;
     const assetRole = job.data?.assetRole as string | undefined;
     if (!uploadId || !assetRole) continue;
-    const key = `${uploadId}_${assetRole}`;
+    const key = `${uploadId}:${assetRole}`; // FIX: was underscore
     const existingJob = latestJobByKey.get(key);
     if (!existingJob || job.timestamp > existingJob.timestamp) {
       latestJobByKey.set(key, job);
@@ -391,7 +400,7 @@ const buildShowProcessingStatusPayload = async (
 
   const assetsWithStatus = await Promise.all(
     episodeAssets.map(async (asset) => {
-      const job = latestJobByKey.get(`${asset.uploadId}:${asset.assetRole}`);
+      const job = latestJobByKey.get(`${asset.uploadId}:${asset.assetRole}`); // FIX: was underscore
       if (!job) return { ...asset, jobId: null, state: null, progress: null };
       const state = await job.getState();
       const progress = job.progress as Record<string, unknown> | number;
@@ -425,7 +434,10 @@ const buildShowProcessingStatusPayload = async (
         if (episode.seasonNumber == null) return acc;
         const seasonNumber = episode.seasonNumber;
         let sg = acc.get(seasonNumber);
-        if (!sg) { sg = { seasonNumber, totalEpisodes: 0, episodes: [] }; acc.set(seasonNumber, sg); }
+        if (!sg) {
+          sg = { seasonNumber, totalEpisodes: 0, episodes: [] };
+          acc.set(seasonNumber, sg);
+        }
         sg.episodes.push(episode);
         sg.totalEpisodes++;
         return acc;
@@ -440,29 +452,41 @@ const buildShowProcessingStatusPayload = async (
     }))
     .sort((a, b) => a.seasonNumber - b.seasonNumber);
 
-  return { ...show, totalSeasons: show.totalSeasons ?? seasons.length, seasons };
+  return {
+    ...show,
+    totalSeasons: show.totalSeasons ?? seasons.length,
+    seasons,
+  };
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CONTROLLERS
 // ═══════════════════════════════════════════════════════════════════════════
 
-// ─── Show Controllers ───────────────────────────────────────────────────────
+// ─── Show Controllers ────────────────────────────────────────────────────────
 export const createShow = asyncHandler(async (req: Request, res: Response) => {
   const {
-    title, description, type, genreId, languageId,
-    defaultLanguage, totalSeasons, metadata,
+    title,
+    description,
+    type,
+    genreId,
+    languageId,
+    defaultLanguage,
+    totalSeasons,
+    metadata,
   } = req.body;
 
   const creatorId = (req as any).user?.id;
   if (!creatorId) throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
   if (!title) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Title is required");
-  if (!type) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Show type is required");
+  if (!type)
+    throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Show type is required");
 
   const [show] = await db
     .insert(shows)
     .values({
-      creatorId, title,
+      creatorId,
+      title,
       description: description ?? null,
       type,
       genreId: genreId ?? null,
@@ -481,7 +505,8 @@ export const createShow = asyncHandler(async (req: Request, res: Response) => {
 
 export const getShowById = asyncHandler(async (req: Request, res: Response) => {
   const showId = req.params.id;
-  if (!showId) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
+  if (!showId)
+    throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
 
   const show = await db.query.shows.findFirst({
     where: and(eq(shows.id, showId as string), eq(shows.deletedFlg, false)),
@@ -497,7 +522,9 @@ export const getShowById = asyncHandler(async (req: Request, res: Response) => {
     .orderBy(uploads.seasonNumber, uploads.episodeNumber);
 
   return res.status(HTTP_STATUS.OK).json(
-    new ApiResponse(HTTP_STATUS.OK, "Show fetched", { show: { ...show, episodes } }),
+    new ApiResponse(HTTP_STATUS.OK, "Show fetched", {
+      show: { ...show, episodes },
+    }),
   );
 });
 
@@ -513,13 +540,16 @@ export const getAllShows = asyncHandler(async (req: Request, res: Response) => {
 
   return res
     .status(HTTP_STATUS.OK)
-    .json(new ApiResponse(HTTP_STATUS.OK, "Shows fetched", { shows: allShows }));
+    .json(
+      new ApiResponse(HTTP_STATUS.OK, "Shows fetched", { shows: allShows }),
+    );
 });
 
 export const getWebSeriesDetailById = asyncHandler(
   async (req: Request, res: Response) => {
     const showId = req.params.id;
-    if (!showId) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
+    if (!showId)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
     const show = await buildShowDetailPayload(showId as string);
     return res.status(HTTP_STATUS.OK).json(
       new ApiResponse(HTTP_STATUS.OK, "Web series detail fetched", {
@@ -533,7 +563,8 @@ export const getWebSeriesDetailById = asyncHandler(
 export const getWebSeriesProcessingStatusById = asyncHandler(
   async (req: Request, res: Response) => {
     const showId = req.params.id;
-    if (!showId) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
+    if (!showId)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "showId is required");
     const show = await buildShowProcessingStatusPayload(showId as string);
     return res.status(HTTP_STATUS.OK).json(
       new ApiResponse(HTTP_STATUS.OK, "Web series processing status fetched", {
@@ -544,30 +575,45 @@ export const getWebSeriesProcessingStatusById = asyncHandler(
   },
 );
 
-// new start 
+// ─── Batch Signed URLs ───────────────────────────────────────────────────────
 export const getBatchSignedUrls = asyncHandler(
   async (req: Request, res: Response) => {
     const { key, s3UploadId, partNumbers } = req.body;
 
-    if (!key || !s3UploadId || !Array.isArray(partNumbers) || partNumbers.length === 0) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "key, s3UploadId, and partNumbers[] are required");
+    if (
+      !key ||
+      !s3UploadId ||
+      !Array.isArray(partNumbers) ||
+      partNumbers.length === 0
+    ) {
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "key, s3UploadId, and partNumbers[] are required",
+      );
     }
 
     if (partNumbers.length > 500) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Maximum 500 parts per batch request");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Maximum 500 parts per batch request",
+      );
     }
 
     for (const pn of partNumbers) {
       const n = Number(pn);
       if (!Number.isInteger(n) || n < 1 || n > 10000) {
-        throw new ApiError(HTTP_STATUS.BAD_REQUEST, `Invalid partNumber: ${pn}`);
+        throw new ApiError(
+          HTTP_STATUS.BAD_REQUEST,
+          `Invalid partNumber: ${pn}`,
+        );
       }
     }
 
-    console.log(`[batchSignedUrls] Generating ${partNumbers.length} URLs for key: ${key}`);
+    console.log(
+      `[batchSignedUrls] Generating ${partNumbers.length} URLs for key: ${key}`,
+    );
     const t0 = Date.now();
 
-    // Saare URLs ek saath parallel generate karo
     const urlEntries = await Promise.all(
       partNumbers.map(async (partNumber: number) => {
         const command = new UploadPartCommand({
@@ -576,13 +622,17 @@ export const getBatchSignedUrls = asyncHandler(
           UploadId: s3UploadId,
           PartNumber: Number(partNumber),
         });
-        const url = await getSignedUrl(s3, command, { expiresIn: PRESIGNED_URL_EXPIRY });
+        const url = await getSignedUrl(s3, command, {
+          expiresIn: PRESIGNED_URL_EXPIRY,
+        });
         return [String(partNumber), url] as [string, string];
       }),
     );
 
     const urls = Object.fromEntries(urlEntries);
-    console.log(`[batchSignedUrls] Generated ${partNumbers.length} URLs in ${Date.now() - t0}ms`);
+    console.log(
+      `[batchSignedUrls] Generated ${partNumbers.length} URLs in ${Date.now() - t0}ms`,
+    );
 
     return res.status(HTTP_STATUS.OK).json(
       new ApiResponse(HTTP_STATUS.OK, "Batch signed URLs generated", {
@@ -594,38 +644,52 @@ export const getBatchSignedUrls = asyncHandler(
   },
 );
 
-// end
-
-
-// ─── Upload Controller ──────────────────────────────────────────────────────
+// ─── Upload Controller ───────────────────────────────────────────────────────
 export const createUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const {
-      title, description, type, genreId, languageId,
-      defaultLanguage, metadata, contentKind,
-      showId, seasonNumber, episodeNumber,
+      title,
+      description,
+      type,
+      genreId,
+      languageId,
+      defaultLanguage,
+      metadata,
+      contentKind,
+      showId,
+      seasonNumber,
+      episodeNumber,
     } = req.body;
 
     const creatorId = (req as any).user?.id;
-    if (!creatorId) throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
-    if (!title) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Title is required");
-    if (!contentKind) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "contentKind is required");
+    if (!creatorId)
+      throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
+    if (!title)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Title is required");
+    if (!contentKind)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "contentKind is required");
 
     const kind = contentKind as ContentKind;
 
     if (REQUIRES_SHOW.includes(kind) && !showId) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, `showId is required for ${kind}`);
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        `showId is required for ${kind}`,
+      );
     }
 
     if (showId) {
-      const show = await db.query.shows.findFirst({ where: eq(shows.id, showId) });
+      const show = await db.query.shows.findFirst({
+        where: eq(shows.id, showId),
+      });
       if (!show) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Show not found");
     }
 
     const [upload] = await db
       .insert(uploads)
       .values({
-        creatorId, title,
+        creatorId,
+        title,
         description: description ?? null,
         type: type ?? null,
         genreId: genreId ?? null,
@@ -640,16 +704,24 @@ export const createUpload = asyncHandler(
       })
       .returning();
 
+    // version: 1 explicitly — naye upload ka pehla version
     const ctx = await resolveStorageContext(
-      creatorId, upload.id, title, type ?? null, genreId ?? null,
-      showId ?? null, seasonNumber ?? null, episodeNumber ?? null,
+      creatorId,
+      upload.id,
+      title,
+      type ?? null,
+      genreId ?? null,
+      showId ?? null,
+      seasonNumber ?? null,
+      episodeNumber ?? null,
+      1,
     );
 
     const sessionExpiresAt = new Date(
       Date.now() + UPLOAD_SESSION_EXPIRY_HOURS * 60 * 60 * 1000,
     );
 
-    // Audio-only (MUSIC_TRACK)
+    // ── Audio-only (MUSIC_TRACK) ──────────────────────────────────────────
     if (isAudioOnly(kind)) {
       const audioUpload = await initiateAudioMultipart(ctx);
       const coverArt = await initiateThumbnailUpload(ctx);
@@ -661,6 +733,8 @@ export const createUpload = asyncHandler(
           assetRole: "MAIN",
           fileKey: audioUpload.key,
           status: "PENDING_UPLOAD",
+          version: 1,
+          isLatest: true,
         },
         {
           uploadId: upload.id,
@@ -668,6 +742,8 @@ export const createUpload = asyncHandler(
           assetRole: "THUMBNAIL",
           fileKey: coverArt.key,
           status: "PENDING_UPLOAD",
+          version: 1,
+          isLatest: true,
         },
       ]);
 
@@ -692,15 +768,14 @@ export const createUpload = asyncHandler(
               key: coverArt.key,
             },
           },
-          // Optimized upload config sent to frontend
-          chunkSize: CHUNK_SIZE_BYTES,     // 8 MB
-          parallelChunks: PARALLEL_CHUNKS, // 6 concurrent
+          chunkSize: CHUNK_SIZE_BYTES,
+          parallelChunks: PARALLEL_CHUNKS,
           sessionExpiresAt: sessionExpiresAt.toISOString(),
         }),
       );
     }
 
-    // Video content
+    // ── Video content ─────────────────────────────────────────────────────
     const mainUpload = await initiateVideoMultipart(ctx, "MAIN");
     const thumbnailUpload = await initiateThumbnailUpload(ctx);
 
@@ -711,6 +786,8 @@ export const createUpload = asyncHandler(
         assetRole: "MAIN",
         fileKey: mainUpload.key,
         status: "PENDING_UPLOAD",
+        version: 1,
+        isLatest: true,
       },
       {
         uploadId: upload.id,
@@ -718,6 +795,8 @@ export const createUpload = asyncHandler(
         assetRole: "THUMBNAIL",
         fileKey: thumbnailUpload.key,
         status: "PENDING_UPLOAD",
+        version: 1,
+        isLatest: true,
       },
     ];
 
@@ -730,7 +809,8 @@ export const createUpload = asyncHandler(
       },
     ];
 
-    let trailerUpload: { s3UploadId: string | undefined; key: string } | null = null;
+    let trailerUpload: { s3UploadId: string | undefined; key: string } | null =
+      null;
     if (HAS_TRAILER.includes(kind)) {
       trailerUpload = await initiateVideoMultipart(ctx, "TRAILER");
       assetValues.push({
@@ -739,6 +819,8 @@ export const createUpload = asyncHandler(
         assetRole: "TRAILER",
         fileKey: trailerUpload.key,
         status: "PENDING_UPLOAD",
+        version: 1,
+        isLatest: true,
       });
       sessionValues.push({
         uploadId: upload.id,
@@ -758,7 +840,10 @@ export const createUpload = asyncHandler(
         upload: {
           video: { s3UploadId: mainUpload.s3UploadId, key: mainUpload.key },
           ...(trailerUpload && {
-            trailer: { s3UploadId: trailerUpload.s3UploadId, key: trailerUpload.key },
+            trailer: {
+              s3UploadId: trailerUpload.s3UploadId,
+              key: trailerUpload.key,
+            },
           }),
           thumbnail: {
             presignedUrl: thumbnailUpload.presignedUrl,
@@ -766,16 +851,15 @@ export const createUpload = asyncHandler(
             key: thumbnailUpload.key,
           },
         },
-        // Optimized upload config sent to frontend
-        chunkSize: CHUNK_SIZE_BYTES,     // 8 MB
-        parallelChunks: PARALLEL_CHUNKS, // 6 concurrent
+        chunkSize: CHUNK_SIZE_BYTES,
+        parallelChunks: PARALLEL_CHUNKS,
         sessionExpiresAt: sessionExpiresAt.toISOString(),
       }),
     );
   },
 );
 
-// ─── Multipart Upload Controllers ───────────────────────────────────────────
+// ─── Multipart Upload Controllers ─────────────────────────────────────────────
 export const getMultipartSignedUrl = asyncHandler(
   async (req: Request, res: Response) => {
     const { key, s3UploadId, partNumber } = req.body;
@@ -816,119 +900,6 @@ export const getMultipartSignedUrl = asyncHandler(
   },
 );
 
-// export const completeMultipartUpload = asyncHandler(
-//   async (req: Request, res: Response) => {
-//     const { key, s3UploadId, parts, uploadId, assetRole } = req.body;
-
-//     if (!key || !s3UploadId || !parts || !uploadId || !assetRole) {
-//       throw new ApiError(
-//         HTTP_STATUS.BAD_REQUEST,
-//         "key, s3UploadId, parts, uploadId and assetRole are required",
-//       );
-//     }
-
-//     const sortedParts = [...parts].sort((a, b) => a.PartNumber - b.PartNumber);
-
-//     const upload = await db.query.uploads.findFirst({ where: eq(uploads.id, uploadId) });
-//     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
-
-//     const kind = (upload.contentKind ?? "MOVIE") as ContentKind;
-
-//     console.log(
-//       `[completeMultipart] Completing upload for ${uploadId}/${assetRole} with ${sortedParts.length} parts`,
-//     );
-
-//     await s3.send(
-//       new CompleteMultipartUploadCommand({
-//         Bucket: S3_CREDENTIAL.S3_BUCKET,
-//         Key: key,
-//         UploadId: s3UploadId,
-//         MultipartUpload: { Parts: sortedParts },
-//       }),
-//     );
-
-//     const fileUrl = buildS3FileUrl(key);
-
-//     const ctx = await resolveStorageContext(
-//       upload.creatorId, upload.id, upload.title, upload.type ?? null,
-//       upload.genreId ?? null, upload.showId ?? null,
-//       upload.seasonNumber ?? null, upload.episodeNumber ?? null,
-//     );
-//     const processingPrefix = buildProcessingPrefix(ctx, assetRole as "MAIN" | "TRAILER");
-
-//     const [updatedAsset] = await db
-//       .update(uploadAssets)
-//       .set({ status: "UPLOADED", updatedAt: new Date() })
-//       .where(
-//         and(
-//           eq(uploadAssets.uploadId, uploadId),
-//           eq(uploadAssets.assetRole, assetRole),
-//         ),
-//       )
-//       .returning();
-
-//     if (!updatedAsset) {
-//       throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload asset record not found");
-//     }
-
-//     await db
-//       .update(uploads)
-//       .set({ updatedAt: new Date() })
-//       .where(eq(uploads.id, uploadId));
-
-//     const jobPriority = assetRole === "MAIN" ? 1 : 5;
-//     const jobName = isAudioOnly(kind) ? "convert-audio-hls" : "convert-to-hls";
-
-//     const queueJob = await videoQueue.add(
-//       jobName,
-//       {
-//         fileUrl,
-//         uploadId,
-//         uploadAssetId: updatedAsset.id,
-//         sourceKey: key,
-//         assetRole,
-//         processingPrefix,
-//         contentKind: kind,
-//         showId: upload.showId ?? null,
-//         seasonNumber: upload.seasonNumber ?? null,
-//         episodeNumber: upload.episodeNumber ?? null,
-//         processingConfig: {
-//           parallelTranscodes: 4,
-//           parallelUploads: 8, // matches worker MAX_PARALLEL_UPLOADS
-//         },
-//       },
-//       {
-//         jobId: `${uploadId}_${assetRole}`,
-//         priority: jobPriority,
-//         removeOnComplete: 100,
-//         removeOnFail: 500,
-//         attempts: 3,
-//         backoff: { type: "exponential", delay: 5000 },
-//       },
-//     );
-
-//     console.log(
-//       `[completeMultipart] Transcoding job queued: ${queueJob.id}`,
-//       `\n  Upload: ${uploadId}`,
-//       `\n  Asset: ${assetRole}`,
-//       `\n  Priority: ${jobPriority}`,
-//       `\n  Parts: ${sortedParts.length}`,
-//     );
-
-//     return res.status(HTTP_STATUS.OK).json(
-//       new ApiResponse(HTTP_STATUS.OK, "Upload complete, transcoding queued", {
-//         fileUrl,
-//         jobId: queueJob.id,
-//         uploadAssetId: updatedAsset.id,
-//         processingPrefix,
-//         contentKind: kind,
-//         assetRole,
-//         partsCount: sortedParts.length,
-//       }),
-//     );
-//   },
-// );
-
 export const completeMultipartUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const { key, s3UploadId, parts, uploadId, assetRole } = req.body;
@@ -940,65 +911,75 @@ export const completeMultipartUpload = asyncHandler(
       );
     }
 
-    // ── FIX 1: Validate parts array ─────────────────────────────────────
     if (!Array.isArray(parts) || parts.length === 0) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "parts must be a non-empty array");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "parts must be a non-empty array",
+      );
     }
 
-    // ── FIX 2: Null ETag check (CORS issue se aata hai) ──────────────────
     const nullEtagParts = parts.filter(
-      (p: any) => !p.ETag || p.ETag === "null" || p.ETag === ""
+      (p: any) => !p.ETag || p.ETag === "null" || p.ETag === "",
     );
     if (nullEtagParts.length > 0) {
       throw new ApiError(
         HTTP_STATUS.BAD_REQUEST,
         `${nullEtagParts.length} parts mein ETag null hai. ` +
         `S3 CORS mein ExposeHeaders: ["ETag"] check karo. ` +
-        `Parts: ${nullEtagParts.map((p: any) => p.PartNumber).join(", ")}`
+        `Parts: ${nullEtagParts.map((p: any) => p.PartNumber).join(", ")}`,
       );
     }
 
-    // ── FIX 3: Duplicate PartNumber deduplication (resume bug) ───────────
-    // Agar same PartNumber multiple times aaye (pause/resume), latest rakhte hain
     const partsMap = new Map<number, { PartNumber: number; ETag: string }>();
     for (const part of parts) {
       const pn = Number(part.PartNumber);
       if (!Number.isInteger(pn) || pn < 1 || pn > 10000) {
         throw new ApiError(
           HTTP_STATUS.BAD_REQUEST,
-          `Invalid PartNumber: ${part.PartNumber}`
+          `Invalid PartNumber: ${part.PartNumber}`,
         );
       }
       partsMap.set(pn, { PartNumber: pn, ETag: part.ETag });
     }
 
-    const dedupedParts = Array.from(partsMap.values())
-      .sort((a, b) => a.PartNumber - b.PartNumber);
+    const dedupedParts = Array.from(partsMap.values()).sort(
+      (a, b) => a.PartNumber - b.PartNumber,
+    );
 
-    // ── FIX 4: Sequential PartNumbers check ──────────────────────────────
-    // S3 requires parts to be sequential (1, 2, 3...) with no gaps
     for (let i = 0; i < dedupedParts.length; i++) {
       if (dedupedParts[i].PartNumber !== i + 1) {
         throw new ApiError(
           HTTP_STATUS.BAD_REQUEST,
           `Parts sequence mein gap hai. Expected part ${i + 1}, ` +
           `got ${dedupedParts[i].PartNumber}. ` +
-          `Total unique parts: ${dedupedParts.length}`
+          `Total unique parts: ${dedupedParts.length}`,
         );
       }
     }
 
     console.log(
       `[completeMultipart] uploadId: ${uploadId} | assetRole: ${assetRole} | ` +
-      `original parts: ${parts.length} | deduped parts: ${dedupedParts.length}`
+      `original parts: ${parts.length} | deduped parts: ${dedupedParts.length}`,
     );
 
     const upload = await db.query.uploads.findFirst({
-      where: eq(uploads.id, uploadId)
+      where: eq(uploads.id, uploadId),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     const kind = (upload.contentKind ?? "MOVIE") as ContentKind;
+
+    // Asset ka current version fetch karo taaki processingPrefix version-aware ho
+    const currentAsset = await db.query.uploadAssets.findFirst({
+      where: and(
+        eq(uploadAssets.uploadId, uploadId),
+        eq(uploadAssets.assetRole, assetRole),
+        eq(uploadAssets.isLatest, true),
+        eq(uploadAssets.deletedFlg, false),
+      ),
+    });
+
+    const currentVersion = currentAsset?.version ?? 1;
 
     await s3.send(
       new CompleteMultipartUploadCommand({
@@ -1011,13 +992,22 @@ export const completeMultipartUpload = asyncHandler(
 
     const fileUrl = buildS3FileUrl(key);
 
+    // version pass karo — transcoder sahi Processing/vN path pe output karega
     const ctx = await resolveStorageContext(
-      upload.creatorId, upload.id, upload.title, upload.type ?? null,
-      upload.genreId ?? null, upload.showId ?? null,
-      upload.seasonNumber ?? null, upload.episodeNumber ?? null,
+      upload.creatorId,
+      upload.id,
+      upload.title,
+      upload.type ?? null,
+      upload.genreId ?? null,
+      upload.showId ?? null,
+      upload.seasonNumber ?? null,
+      upload.episodeNumber ?? null,
+      currentVersion,
     );
+
     const processingPrefix = buildProcessingPrefix(
-      ctx, assetRole as "MAIN" | "TRAILER"
+      ctx,
+      assetRole as "MAIN" | "TRAILER",
     );
 
     const [updatedAsset] = await db
@@ -1027,12 +1017,16 @@ export const completeMultipartUpload = asyncHandler(
         and(
           eq(uploadAssets.uploadId, uploadId),
           eq(uploadAssets.assetRole, assetRole),
+          eq(uploadAssets.isLatest, true),
         ),
       )
       .returning();
 
     if (!updatedAsset) {
-      throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload asset record not found");
+      throw new ApiError(
+        HTTP_STATUS.NOT_FOUND,
+        "Upload asset record not found",
+      );
     }
 
     await db
@@ -1043,13 +1037,18 @@ export const completeMultipartUpload = asyncHandler(
     const jobPriority = assetRole === "MAIN" ? 1 : 5;
     const jobName = isAudioOnly(kind) ? "convert-audio-hls" : "convert-to-hls";
 
+    // jobId mein version bhi daalo taaki reinitialize ke baad old job override na ho
     const queueJob = await videoQueue.add(
       jobName,
       {
-        fileUrl, uploadId,
+        fileUrl,
+        uploadId,
         uploadAssetId: updatedAsset.id,
-        sourceKey: key, assetRole, processingPrefix,
+        sourceKey: key,
+        assetRole,
+        processingPrefix,
         contentKind: kind,
+        version: currentVersion,
         showId: upload.showId ?? null,
         seasonNumber: upload.seasonNumber ?? null,
         episodeNumber: upload.episodeNumber ?? null,
@@ -1059,7 +1058,7 @@ export const completeMultipartUpload = asyncHandler(
         },
       },
       {
-        jobId: `${uploadId}_${assetRole}`,
+        jobId: `${uploadId}_${assetRole}_v${currentVersion}`,
         priority: jobPriority,
         removeOnComplete: 100,
         removeOnFail: 500,
@@ -1069,7 +1068,7 @@ export const completeMultipartUpload = asyncHandler(
     );
 
     console.log(
-      `[completeMultipart] Job queued: ${queueJob.id} | parts: ${dedupedParts.length}`
+      `[completeMultipart] Job queued: ${queueJob.id} | parts: ${dedupedParts.length} | version: v${currentVersion}`,
     );
 
     return res.status(HTTP_STATUS.OK).json(
@@ -1080,13 +1079,14 @@ export const completeMultipartUpload = asyncHandler(
         processingPrefix,
         contentKind: kind,
         assetRole,
+        version: currentVersion,
         partsCount: dedupedParts.length,
       }),
     );
   },
 );
 
-// ─── Thumbnail Controller ───────────────────────────────────────────────────
+// ─── Thumbnail Controller ────────────────────────────────────────────────────
 export const saveThumbnail = asyncHandler(
   async (req: Request, res: Response) => {
     const { uploadId, thumbnailUrl } = req.body;
@@ -1109,6 +1109,7 @@ export const saveThumbnail = asyncHandler(
         and(
           eq(uploadAssets.uploadId, uploadId),
           eq(uploadAssets.assetRole, "THUMBNAIL"),
+          eq(uploadAssets.isLatest, true),
         ),
       )
       .returning();
@@ -1118,12 +1119,14 @@ export const saveThumbnail = asyncHandler(
     }
 
     return res.status(HTTP_STATUS.OK).json(
-      new ApiResponse(HTTP_STATUS.OK, "Thumbnail saved", { asset: updatedAsset }),
+      new ApiResponse(HTTP_STATUS.OK, "Thumbnail saved", {
+        asset: updatedAsset,
+      }),
     );
   },
 );
 
-// ─── Status Controller ──────────────────────────────────────────────────────
+// ─── Status Controller ───────────────────────────────────────────────────────
 export const getProcessingStatus = asyncHandler(
   async (req: Request, res: Response) => {
     const { uploadId, assetRole } = req.params;
@@ -1134,7 +1137,12 @@ export const getProcessingStatus = asyncHandler(
       (requestedJobId ? await videoQueue.getJob(requestedJobId) : null) ??
       (
         await videoQueue.getJobs([
-          "active", "waiting", "delayed", "prioritized", "completed", "failed",
+          "active",
+          "waiting",
+          "delayed",
+          "prioritized",
+          "completed",
+          "failed",
         ])
       )
         .filter(
@@ -1147,6 +1155,7 @@ export const getProcessingStatus = asyncHandler(
         where: and(
           eq(uploadAssets.uploadId, uploadId as string),
           eq(uploadAssets.assetRole, assetRole as any),
+          eq(uploadAssets.isLatest, true),
         ),
       });
 
@@ -1173,6 +1182,7 @@ export const getProcessingStatus = asyncHandler(
       where: and(
         eq(uploadAssets.uploadId, uploadId as string),
         eq(uploadAssets.assetRole, assetRole as any),
+        eq(uploadAssets.isLatest, true),
       ),
     });
 
@@ -1190,36 +1200,66 @@ export const getProcessingStatus = asyncHandler(
   },
 );
 
-// ─── Delete Controller ──────────────────────────────────────────────────────
+// ─── Delete Controller ───────────────────────────────────────────────────────
 export const deleteUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const uploadId =
       typeof req.query.uploadId === "string" ? req.query.uploadId : undefined;
-    if (!uploadId) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "uploadId is required");
+    if (!uploadId)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "uploadId is required");
 
-    const upload = await db.query.uploads.findFirst({ where: eq(uploads.id, uploadId) });
+    const upload = await db.query.uploads.findFirst({
+      where: eq(uploads.id, uploadId),
+    });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
-    const ctx = await resolveStorageContext(
-      upload.creatorId, upload.id, upload.title, upload.type ?? null,
-      upload.genreId ?? null, upload.showId ?? null,
-      upload.seasonNumber ?? null, upload.episodeNumber ?? null,
-    );
+    // Saare versions ke assets fetch karo
+    const allAssets = await db.query.uploadAssets.findMany({
+      where: and(
+        eq(uploadAssets.uploadId, uploadId),
+        eq(uploadAssets.deletedFlg, false),
+      ),
+    });
 
-    const jobId = `${uploadId}_MAIN`;
-    const job = await videoQueue.getJob(jobId);
-    if (job) {
-      await job.remove();
-      console.log(`[deleteUpload] Removed queue job: ${jobId}`);
+    // Saare queued jobs remove karo (sab versions ke)
+    const jobsToRemove = await videoQueue.getJobs([
+      "active",
+      "waiting",
+      "delayed",
+      "prioritized",
+    ]);
+    for (const job of jobsToRemove) {
+      if (job.data?.uploadId === uploadId) {
+        await job.remove();
+        console.log(`[deleteUpload] Removed queue job: ${job.id}`);
+      }
     }
 
-    const [processingDeleted, originalDeleted] = await Promise.all([
-      deleteFolderByPrefix(buildProcessingPrefix(ctx, "MAIN").replace("/MAIN", "/")),
-      deleteFolderByPrefix(buildOriginalVideoKey(ctx, "MAIN").replace(/MAIN\/.*$/, "")),
-    ]);
+    // ctx sirf genreName resolve karne ke liye — version irrelevant for delete
+    const ctx = await resolveStorageContext(
+      upload.creatorId,
+      upload.id,
+      upload.title,
+      upload.type ?? null,
+      upload.genreId ?? null,
+      upload.showId ?? null,
+      upload.seasonNumber ?? null,
+      upload.episodeNumber ?? null,
+      1,
+    );
+
+   
+    const creatorSlug = toSlug(ctx.creatorEmail.split("@")[0]);
+    const contentTypeSlug = toSlug(ctx.contentType);
+    const genreSlug = toSlug(ctx.genreName);
+    const titleSlug = toSlug(ctx.contentTitle);
+
+    const topLevelPrefix = `${creatorSlug}/${contentTypeSlug}/${genreSlug}/${titleSlug}/`;
+
+    const deletedCount = await deleteFolderByPrefix(topLevelPrefix);
 
     console.log(
-      `[deleteUpload] Cleaned S3: ${processingDeleted} processed + ${originalDeleted} original files`,
+      `[deleteUpload] Cleaned S3: ${deletedCount} files under prefix: ${topLevelPrefix}`,
     );
 
     await db
@@ -1234,20 +1274,25 @@ export const deleteUpload = asyncHandler(
     return res.status(HTTP_STATUS.OK).json(
       new ApiResponse(HTTP_STATUS.OK, "Upload and files deleted successfully", {
         uploadId,
-        filesDeleted: processingDeleted + originalDeleted,
+        filesDeleted: deletedCount,
+        deletedPrefix: topLevelPrefix,
       }),
     );
   },
 );
 
-// ─── Get Upload Controllers ─────────────────────────────────────────────────
+// ─── Get Upload Controllers ───────────────────────────────────────────────────
 export const getUploadById = asyncHandler(
   async (req: Request, res: Response) => {
     const uploadId = req.params.id;
-    if (!uploadId) throw new ApiError(HTTP_STATUS.BAD_REQUEST, "uploadId is required");
+    if (!uploadId)
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "uploadId is required");
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
@@ -1262,7 +1307,9 @@ export const getUploadById = asyncHandler(
       );
 
     return res.status(HTTP_STATUS.OK).json(
-      new ApiResponse(HTTP_STATUS.OK, "Upload fetched", { upload: { ...upload, assets } }),
+      new ApiResponse(HTTP_STATUS.OK, "Upload fetched", {
+        upload: { ...upload, assets },
+      }),
     );
   },
 );
@@ -1273,7 +1320,12 @@ export const getAllUploads = asyncHandler(
     const { contentKind, status } = req.query;
 
     const validKinds = [
-      "MOVIE", "EPISODE", "SHORT", "STANDUP", "PODCAST_EP", "MUSIC_TRACK",
+      "MOVIE",
+      "EPISODE",
+      "SHORT",
+      "STANDUP",
+      "PODCAST_EP",
+      "MUSIC_TRACK",
     ] as const;
 
     type ContentKind = (typeof validKinds)[number];
@@ -1310,9 +1362,11 @@ export const getAllUploads = asyncHandler(
       .orderBy(desc(uploads.createdAt));
 
     if (uploadRows.length === 0) {
-      return res.status(HTTP_STATUS.OK).json(
-        new ApiResponse(HTTP_STATUS.OK, "Uploads fetched", { uploads: [] }),
-      );
+      return res
+        .status(HTTP_STATUS.OK)
+        .json(
+          new ApiResponse(HTTP_STATUS.OK, "Uploads fetched", { uploads: [] }),
+        );
     }
 
     const uploadIds = uploadRows.map((u) => u.id);
@@ -1328,7 +1382,7 @@ export const getAllUploads = asyncHandler(
       );
 
     const assetsByUploadId = allAssets.reduce<
-      Record<string, typeof uploadAssets.$inferSelect[]>
+      Record<string, (typeof uploadAssets.$inferSelect)[]>
     >((acc, asset) => {
       (acc[asset.uploadId] ??= []).push(asset);
       return acc;
@@ -1351,9 +1405,9 @@ export const getAllUploads = asyncHandler(
 
       const showRows = showIds.length
         ? await db
-            .select()
-            .from(shows)
-            .where(and(inArray(shows.id, showIds), eq(shows.deletedFlg, false)))
+          .select()
+          .from(shows)
+          .where(and(inArray(shows.id, showIds), eq(shows.deletedFlg, false)))
         : [];
 
       const showMap = new Map<string, typeof shows.$inferSelect>(
@@ -1369,8 +1423,13 @@ export const getAllUploads = asyncHandler(
             if (!show) return acc;
             const seasonNumber = upload.seasonNumber;
             let showGroup = acc.get(upload.showId);
-            if (!showGroup) { showGroup = { ...show, seasons: [] }; acc.set(upload.showId, showGroup); }
-            let seasonGroup = showGroup.seasons.find((s) => s.seasonNumber === seasonNumber);
+            if (!showGroup) {
+              showGroup = { ...show, seasons: [] };
+              acc.set(upload.showId, showGroup);
+            }
+            let seasonGroup = showGroup.seasons.find(
+              (s) => s.seasonNumber === seasonNumber,
+            );
             if (!seasonGroup) {
               seasonGroup = { seasonNumber, totalEpisodes: 0, episodes: [] };
               showGroup.seasons.push(seasonGroup);
@@ -1395,7 +1454,10 @@ export const getAllUploads = asyncHandler(
       return res.status(HTTP_STATUS.OK).json(
         new ApiResponse(HTTP_STATUS.OK, "Uploads fetched", {
           shows: groupedShows,
-          appliedFilters: { status: status ?? null, contentKind: contentKind ?? null },
+          appliedFilters: {
+            status: status ?? null,
+            contentKind: contentKind ?? null,
+          },
         }),
       );
     }
@@ -1403,13 +1465,16 @@ export const getAllUploads = asyncHandler(
     return res.status(HTTP_STATUS.OK).json(
       new ApiResponse(HTTP_STATUS.OK, "Uploads fetched", {
         uploads: result,
-        appliedFilters: { status: status ?? null, contentKind: contentKind ?? null },
+        appliedFilters: {
+          status: status ?? null,
+          contentKind: contentKind ?? null,
+        },
       }),
     );
   },
 );
 
-// ─── Review Flow Controllers ────────────────────────────────────────────────
+// ─── Review Flow Controllers ──────────────────────────────────────────────────
 export const submitUploadForReview = asyncHandler(
   async (req: Request, res: Response) => {
     const uploadId = req.params.id;
@@ -1436,6 +1501,7 @@ export const submitUploadForReview = asyncHandler(
         and(
           eq(uploadAssets.uploadId, uploadId as string),
           eq(uploadAssets.deletedFlg, false),
+          eq(uploadAssets.isLatest, true),
         ),
       );
 
@@ -1443,10 +1509,16 @@ export const submitUploadForReview = asyncHandler(
     const thumbnailAsset = assets.find((a) => a.assetRole === "THUMBNAIL");
 
     if (!mainAsset?.masterPlaylistUrl) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Main asset processing is not completed yet");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Main asset processing is not completed yet",
+      );
     }
     if (!thumbnailAsset?.masterPlaylistUrl) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Thumbnail is required before sending for review");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Thumbnail is required before sending for review",
+      );
     }
 
     await db
@@ -1466,10 +1538,18 @@ export const submitUploadForReview = asyncHandler(
 export const updateCreatorUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const creatorId = (req as any).user?.id;
-    if (!creatorId) throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
+    if (!creatorId)
+      throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
 
     const uploadId = req.params.id;
-    const { title, description, metadata, genreId, languageId, defaultLanguage } = req.body;
+    const {
+      title,
+      description,
+      metadata,
+      genreId,
+      languageId,
+      defaultLanguage,
+    } = req.body;
 
     const upload = await db.query.uploads.findFirst({
       where: and(
@@ -1506,7 +1586,9 @@ export const updateCreatorUpload = asyncHandler(
 
     return res
       .status(HTTP_STATUS.OK)
-      .json(new ApiResponse(HTTP_STATUS.OK, "Upload updated", { upload: updated }));
+      .json(
+        new ApiResponse(HTTP_STATUS.OK, "Upload updated", { upload: updated }),
+      );
   },
 );
 
@@ -1516,12 +1598,20 @@ export const getReadyUploads = asyncHandler(
     const { contentKind, page = "1", limit = "10" } = req.query;
 
     const validKinds = [
-      "MOVIE", "EPISODE", "SHORT", "STANDUP", "PODCAST_EP", "MUSIC_TRACK",
+      "MOVIE",
+      "EPISODE",
+      "SHORT",
+      "STANDUP",
+      "PODCAST_EP",
+      "MUSIC_TRACK",
     ] as const;
     type ContentKind = (typeof validKinds)[number];
 
     const pageNumber = Math.max(parseInt(page as string, 10), 1);
-    const limitNumber = Math.min(Math.max(parseInt(limit as string, 10), 1), 50);
+    const limitNumber = Math.min(
+      Math.max(parseInt(limit as string, 10), 1),
+      50,
+    );
     const offset = (pageNumber - 1) * limitNumber;
 
     const filters = [
@@ -1596,7 +1686,10 @@ export const getReadyUploads = asyncHandler(
       );
 
     const assetsMap = allAssets.reduce<Record<string, typeof allAssets>>(
-      (acc, asset) => { (acc[asset.uploadId] ??= []).push(asset); return acc; },
+      (acc, asset) => {
+        (acc[asset.uploadId] ??= []).push(asset);
+        return acc;
+      },
       {},
     );
 
@@ -1643,27 +1736,40 @@ export const getReadyUploads = asyncHandler(
   },
 );
 
-// ─── Admin Actions ──────────────────────────────────────────────────────────
+// ─── Admin Actions ────────────────────────────────────────────────────────────
 export const approveUpload = asyncHandler(
   async (req: Request, res: Response) => {
     const uploadId = req.params.id;
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     if (upload.status !== "IN_REVIEW") {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Only uploads in review can be approved");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Only uploads in review can be approved",
+      );
     }
 
     await db
       .update(uploads)
-      .set({ status: "APPROVED" as any, errorMessage: null, updatedAt: new Date() })
+      .set({
+        status: "APPROVED" as any,
+        errorMessage: null,
+        updatedAt: new Date(),
+      })
       .where(eq(uploads.id, uploadId as string));
 
     return res.status(HTTP_STATUS.OK).json(
-      new ApiResponse(HTTP_STATUS.OK, "Upload approved", { uploadId, status: "APPROVED" }),
+      new ApiResponse(HTTP_STATUS.OK, "Upload approved", {
+        uploadId,
+        status: "APPROVED",
+      }),
     );
   },
 );
@@ -1673,12 +1779,18 @@ export const publishUpload = asyncHandler(
     const uploadId = req.params.id;
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     if (upload.status !== "APPROVED") {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Only approved uploads can be published");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Only approved uploads can be published",
+      );
     }
 
     const now = new Date();
@@ -1714,18 +1826,28 @@ export const rejectUpload = asyncHandler(
         : "Rejected by admin";
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     if (upload.status !== "IN_REVIEW") {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Only uploads in review can be rejected");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Only uploads in review can be rejected",
+      );
     }
 
     await db.transaction(async (tx) => {
       await tx
         .update(uploads)
-        .set({ status: "REJECTED", errorMessage: reason, updatedAt: new Date() })
+        .set({
+          status: "REJECTED",
+          errorMessage: reason,
+          updatedAt: new Date(),
+        })
         .where(eq(uploads.id, uploadId as string));
 
       await tx
@@ -1735,24 +1857,34 @@ export const rejectUpload = asyncHandler(
     });
 
     return res.status(HTTP_STATUS.OK).json(
-      new ApiResponse(HTTP_STATUS.OK, "Upload rejected", { uploadId, status: "REJECTED", reason }),
+      new ApiResponse(HTTP_STATUS.OK, "Upload rejected", {
+        uploadId,
+        status: "REJECTED",
+        reason,
+      }),
     );
   },
 );
 
-// ─── Scheduling Controllers ─────────────────────────────────────────────────
+// ─── Scheduling Controllers ───────────────────────────────────────────────────
 export const schedulePublish = asyncHandler(
   async (req: Request, res: Response) => {
     const uploadId = req.params.id;
     const { publishAt } = req.body;
 
     if (!publishAt) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "publishAt (ISO date string) is required");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "publishAt (ISO date string) is required",
+      );
     }
 
     const publishDate = new Date(publishAt);
     if (isNaN(publishDate.getTime())) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "publishAt must be a valid ISO date string");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "publishAt must be a valid ISO date string",
+      );
     }
 
     const delayMs = publishDate.getTime() - Date.now();
@@ -1764,19 +1896,27 @@ export const schedulePublish = asyncHandler(
     }
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
     if (upload.status !== "APPROVED") {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Only approved uploads can be scheduled");
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "Only approved uploads can be scheduled",
+      );
     }
 
     const existingJobId = `scheduled-publish:${uploadId}`;
     const existingJob = await publishQueue.getJob(existingJobId);
     if (existingJob) {
       await existingJob.remove();
-      console.log(`[schedulePublish] Removed existing scheduled job: ${existingJobId}`);
+      console.log(
+        `[schedulePublish] Removed existing scheduled job: ${existingJobId}`,
+      );
     }
 
     const job = await publishQueue.add(
@@ -1822,7 +1962,10 @@ export const cancelScheduledPublish = asyncHandler(
     const uploadId = req.params.id;
 
     const upload = await db.query.uploads.findFirst({
-      where: and(eq(uploads.id, uploadId as string), eq(uploads.deletedFlg, false)),
+      where: and(
+        eq(uploads.id, uploadId as string),
+        eq(uploads.deletedFlg, false),
+      ),
     });
     if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
 
@@ -1830,7 +1973,10 @@ export const cancelScheduledPublish = asyncHandler(
     const job = await publishQueue.getJob(jobId);
 
     if (!job) {
-      throw new ApiError(HTTP_STATUS.NOT_FOUND, "No scheduled publish job found for this upload");
+      throw new ApiError(
+        HTTP_STATUS.NOT_FOUND,
+        "No scheduled publish job found for this upload",
+      );
     }
 
     await job.remove();
@@ -1844,9 +1990,261 @@ export const cancelScheduledPublish = asyncHandler(
       .set({ metadata: currentMeta, updatedAt: new Date() })
       .where(eq(uploads.id, uploadId as string));
 
-    return res
-      .status(HTTP_STATUS.OK)
-      .json(new ApiResponse(HTTP_STATUS.OK, "Scheduled publish cancelled", { uploadId }));
+    return res.status(HTTP_STATUS.OK).json(
+      new ApiResponse(HTTP_STATUS.OK, "Scheduled publish cancelled", {
+        uploadId,
+      }),
+    );
   },
 );
 
+// ─── Reinitialize Upload ──────────────────────────────────────────────────────
+export const reinitializeUpload = asyncHandler(
+  async (req: Request, res: Response) => {
+    const uploadId = req.params.id;
+
+    if (!uploadId || Array.isArray(uploadId)) {
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Invalid upload id");
+    }
+    const creatorId = (req as any).user?.id;
+
+    if (!creatorId)
+      throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
+
+    const upload = await db.query.uploads.findFirst({
+      where: and(eq(uploads.id, uploadId), sql`${uploads.deletedFlg} = false`),
+    });
+    if (!upload) throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
+
+    if (upload.creatorId !== creatorId) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, "Access denied");
+    }
+
+    const requestedRoles: string[] = req.body?.assetRoles ?? [];
+
+    // Saare non-deleted assets fetch karo
+    const allVersionAssets = await db.query.uploadAssets.findMany({
+      where: and(
+        eq(uploadAssets.uploadId, uploadId),
+        sql`${uploadAssets.deletedFlg} = false`,
+      ),
+    });
+
+    const latestVersion = allVersionAssets.reduce(
+      (max, a) => Math.max(max, a.version ?? 1),
+      0,
+    );
+
+    const currentAssets = allVersionAssets.filter(
+      (a) => (a.version ?? 1) === latestVersion,
+    );
+
+    const mediaAssets = currentAssets.filter(
+      (a) =>
+        a.assetType === "VIDEO" ||
+        a.assetType === "AUDIO" ||
+        a.assetType === "IMAGE",
+    );
+
+    const assetsToReinit =
+      requestedRoles.length > 0
+        ? mediaAssets.filter((a) => requestedRoles.includes(a.assetRole))
+        : mediaAssets;
+
+    if (assetsToReinit.length === 0) {
+      throw new ApiError(
+        HTTP_STATUS.BAD_REQUEST,
+        "No media assets found to reinitialize",
+      );
+    }
+
+    const newVersion = latestVersion + 1;
+
+    const kind = (upload.contentKind ?? "MOVIE") as ContentKind;
+    const ctx = await resolveStorageContext(
+      creatorId,
+      upload.id,
+      upload.title,
+      upload.type ?? null,
+      upload.genreId ?? null,
+      upload.showId ?? null,
+      upload.seasonNumber ?? null,
+      upload.episodeNumber ?? null,
+      newVersion,
+    );
+
+    // Mark old assets as not latest
+    const assetIds = assetsToReinit.map((a) => a.id);
+
+    await db
+      .update(uploadAssets)
+      .set({ isLatest: false, updatedAt: new Date() })
+      .where(
+        and(
+          eq(uploadAssets.uploadId, uploadId),
+          inArray(uploadAssets.id, assetIds),
+        ),
+      );
+
+    const sessionExpiresAt = new Date(
+      Date.now() + UPLOAD_SESSION_EXPIRY_HOURS * 60 * 60 * 1000,
+    );
+
+    const newAssetValues: any[] = [];
+    const newSessionValues: any[] = [];
+    const uploadSlots: Record<string, any> = {};
+
+    for (const asset of assetsToReinit) {
+      const assetRole = asset.assetRole as "MAIN" | "TRAILER";
+
+      if (asset.assetType === "AUDIO") {
+        const result = await initiateAudioMultipart(ctx);
+        newAssetValues.push({
+          uploadId: uploadId,
+          assetType: asset.assetType,
+          assetRole: asset.assetRole,
+          fileKey: result.key,
+          status: "PENDING_UPLOAD",
+          version: newVersion,
+          isLatest: true,
+        });
+        newSessionValues.push({
+          uploadId: uploadId,
+          userId: creatorId,
+          fileKey: result.key,
+          expiresAt: sessionExpiresAt,
+        });
+        uploadSlots[asset.assetRole.toLowerCase()] = {
+          s3UploadId: result.s3UploadId,
+          key: result.key,
+        };
+      } else if (asset.assetType === "IMAGE") {
+        const result = await initiateThumbnailUpload(ctx);
+        newAssetValues.push({
+          uploadId: uploadId,
+          assetType: asset.assetType,
+          assetRole: asset.assetRole,
+          fileKey: result.key,
+          status: "PENDING_UPLOAD",
+          version: newVersion,
+          isLatest: true,
+        });
+        // Thumbnail ke liye session nahi — direct presigned URL se PUT hota hai
+        uploadSlots["thumbnail"] = {
+          presignedUrl: result.presignedUrl,
+          fileUrl: result.fileUrl,
+          key: result.key,
+        };
+      } else {
+        // VIDEO
+        const result = await initiateVideoMultipart(ctx, assetRole);
+        newAssetValues.push({
+          uploadId: uploadId,
+          assetType: asset.assetType,
+          assetRole: asset.assetRole,
+          fileKey: result.key,
+          status: "PENDING_UPLOAD",
+          version: newVersion,
+          isLatest: true,
+        });
+        newSessionValues.push({
+          uploadId: uploadId,
+          userId: creatorId,
+          fileKey: result.key,
+          expiresAt: sessionExpiresAt,
+        });
+        uploadSlots[asset.assetRole.toLowerCase()] = {
+          s3UploadId: result.s3UploadId,
+          key: result.key,
+        };
+      }
+    }
+
+    if (newAssetValues.length > 0) {
+      await db.insert(uploadAssets).values(newAssetValues).returning();
+    }
+    if (newSessionValues.length > 0) {
+      await db.insert(uploadSessions).values(newSessionValues);
+    }
+
+    await db
+      .update(uploads)
+      .set({ status: "INITIATED", updatedAt: new Date() })
+      .where(eq(uploads.id, uploadId));
+
+    console.log(
+      `[reinitializeUpload] uploadId: ${uploadId} | newVersion: ${newVersion} | assets: ${newAssetValues.length}`,
+    );
+
+    return res.status(HTTP_STATUS.OK).json(
+      new ApiResponse(
+        HTTP_STATUS.OK,
+        `Upload reinitialized at v${newVersion}`,
+        {
+          uploadId,
+          version: newVersion,
+          contentKind: kind,
+          upload: uploadSlots,
+          chunkSize: CHUNK_SIZE_BYTES,
+          parallelChunks: PARALLEL_CHUNKS,
+          sessionExpiresAt: sessionExpiresAt.toISOString(),
+        },
+      ),
+    );
+  },
+);
+
+// ─── Update Upload ────────────────────────────────────────────────────────────
+export const updateUpload = asyncHandler(
+  async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    const creatorId = (req as any).user?.id;
+
+    if (!creatorId) {
+      throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Unauthorized");
+    }
+
+    const upload = await db.query.uploads.findFirst({
+      where: and(eq(uploads.id, id), sql`${uploads.deletedFlg} = false`),
+    });
+
+    if (!upload) {
+      throw new ApiError(HTTP_STATUS.NOT_FOUND, "Upload not found");
+    }
+
+    if (upload.creatorId !== creatorId) {
+      throw new ApiError(HTTP_STATUS.FORBIDDEN, "Access denied");
+    }
+
+    const {
+      title,
+      description,
+      type,
+      genreId,
+      languageId,
+      defaultLanguage,
+      metadata,
+    } = req.body;
+
+    const [updated] = await db
+      .update(uploads)
+      .set({
+        ...(title && { title }),
+        ...(description !== undefined && { description }),
+        ...(type && { type }),
+        ...(genreId !== undefined && { genreId }),
+        ...(languageId !== undefined && { languageId }),
+        ...(defaultLanguage !== undefined && { defaultLanguage }),
+        ...(metadata && { metadata }),
+        updatedAt: new Date(),
+      })
+      .where(eq(uploads.id, id))
+      .returning();
+
+    return res
+      .status(HTTP_STATUS.OK)
+      .json(
+        new ApiResponse(HTTP_STATUS.OK, "Upload updated", { upload: updated }),
+      );
+  },
+);
