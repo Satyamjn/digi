@@ -1,3 +1,4 @@
+// authcontoller
 import { and, desc, eq, gt,  asc, inArray ,sql} from "drizzle-orm";
 
 import { Request, Response } from "express";
@@ -16,6 +17,16 @@ import {
 
 import { deleteFromS3 } from "../utils/s3Delete.js";
 
+import {
+  setRefreshToken,
+  deleteRefreshToken,
+  deleteAllRefreshTokens,
+  blacklistToken,
+  isTokenBlacklisted,
+  getTokenVersion,
+  incrementTokenVersion,
+  getRefreshToken
+} from "../utils/redisAuth.js";
 import {
    db,
    uploads,
@@ -97,9 +108,8 @@ export const generateOTP = asyncHandler(async (req: Request, res: Response) => {
 
 // ================= OTP VERIFY =================
 export const verifyOTP = asyncHandler(async (req: Request, res: Response) => {
-  const { phone, otp } = req.body;
+  const { phone, otp, deviceId = "web" } = req.body; // ← deviceId add karo
 
-  // 🔹 USER VERIFY
   const [user] = await db
     .select()
     .from(Users)
@@ -113,18 +123,12 @@ export const verifyOTP = asyncHandler(async (req: Request, res: Response) => {
     )
     .limit(1);
 
-  if (!user) {
-    throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Invalid or expired OTP");
-  }
+  if (!user) throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Invalid or expired OTP");
+  if (!user.isActive) throw new ApiError(HTTP_STATUS.FORBIDDEN, "Your account has been banned. Please contact support.");
 
   const [updatedUser] = await db
     .update(Users)
-    .set({
-      isVerified: true,
-      otp: null,
-      expiresAt: null,
-      updatedAt: new Date(),
-    })
+    .set({ isVerified: true, otp: null, expiresAt: null, updatedAt: new Date() })
     .where(eq(Users.id, user.id))
     .returning({
       id: Users.id,
@@ -132,6 +136,7 @@ export const verifyOTP = asyncHandler(async (req: Request, res: Response) => {
       email: Users.email,
       role: Users.role,
       isVerified: Users.isVerified,
+      tokenVersion: Users.tokenVersion,
     });
 
   const existingProfile = await db
@@ -140,23 +145,29 @@ export const verifyOTP = asyncHandler(async (req: Request, res: Response) => {
     .where(eq(profiles.userId, updatedUser.id))
     .limit(1);
 
+  // ── Redis: tokenVersion lo ──
+  const tokenVersion = await getTokenVersion(updatedUser.id);
+
   const tokens = await generateTokenPair({
     id: updatedUser.id,
     role: updatedUser.role || "USER",
+    tokenVersion,
+    sessionId: deviceId, // ← add
   });
 
-  setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
+  // ── Redis: refresh token store karo ──
+  await setRefreshToken(updatedUser.id, deviceId, tokens.refreshToken);
 
-  const hasProfiles = existingProfile.length > 0;
+  setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
 
   return res.status(HTTP_STATUS.OK).json(
     new ApiResponse(HTTP_STATUS.OK, "OTP verified successfully", {
       user: updatedUser,
-      hasProfiles,
+      hasProfiles: existingProfile.length > 0,
       ...tokens,
     }),
   );
-});
+});  
 
 export const resendOTP = asyncHandler(async (req: Request, res: Response) => {
   const { phone } = req.body;
@@ -197,42 +208,105 @@ export const resendOTP = asyncHandler(async (req: Request, res: Response) => {
   );
 });
 
-export const refreshToken = asyncHandler(
-  async (req: Request, res: Response) => {
-    const refreshToken =
-      req.cookies?.[REFRESH_TOKEN_COOKIE] || req.body.refreshToken;
+export const refreshToken = asyncHandler(async (req: Request, res: Response) => {
+  const incomingRefreshToken =
+    req.cookies?.[REFRESH_TOKEN_COOKIE] || req.body.refreshToken;
 
-    if (!refreshToken) {
-      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Refresh token is required");
+  if (!incomingRefreshToken) {
+    throw new ApiError(HTTP_STATUS.BAD_REQUEST, "Refresh token is required");
+  }
+
+  const payload = await verifyRefreshToken(incomingRefreshToken);
+
+  const [user] = await db
+    .select({ isActive: Users.isActive, isDeleted: Users.isDeleted })
+    .from(Users)
+    .where(eq(Users.id, payload.id))
+    .limit(1);
+
+  if (!user || user.isDeleted) throw new ApiError(HTTP_STATUS.NOT_FOUND, "User not found");
+  if (!user.isActive) throw new ApiError(HTTP_STATUS.FORBIDDEN, "Your account has been banned.");
+
+  const deviceId = payload.sessionId || "web";
+
+  // ── Redis: tokenVersion check ──
+  const redisVersion = await getTokenVersion(payload.id);
+  if (payload.tokenVersion !== redisVersion) {
+    throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Session expired. Please login again.");
+  }
+
+  // ── Redis: stored token validate karo ──
+  const storedToken = await getRefreshToken(payload.id, deviceId);
+  if (!storedToken || storedToken !== incomingRefreshToken) {
+    throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Invalid refresh token.");
+  }
+
+  // ── Rotate: purana delete, naya banao ──
+  await deleteRefreshToken(payload.id, deviceId);
+
+  const tokens = await generateTokenPair({
+    id: payload.id,
+    role: payload.role,
+    tokenVersion: redisVersion,
+    sessionId: deviceId,
+  });
+
+  await setRefreshToken(payload.id, deviceId, tokens.refreshToken);
+
+  setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
+
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "Tokens refreshed successfully", tokens)
+  );
+}); 
+
+export const logout = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id;
+  const jti = (req as any).user?.jti;
+  const sessionId = (req as any).user?.sessionId || "web";
+  const exp = (req as any).user?.exp;
+
+  if (userId) {
+    // ── JTI blacklist karo ──
+    if (jti && exp) {
+      const ttl = exp - Math.floor(Date.now() / 1000);
+      if (ttl > 0) await blacklistToken(jti, ttl);
     }
 
-    const payload = await verifyRefreshToken(refreshToken);
-    const tokens = await generateTokenPair({
-      id: payload.id,
-      role: payload.role,
-    });
+    // ── Is device ka refresh token delete karo ──
+    await deleteRefreshToken(userId, sessionId);
+  }
 
-    setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
-
-    return res
-      .status(HTTP_STATUS.OK)
-      .json(
-        new ApiResponse(
-          HTTP_STATUS.OK,
-          "Tokens refreshed successfully",
-          tokens,
-        ),
-      );
-  },
-);
-
-export const logout = asyncHandler(async (_req: Request, res: Response) => {
   clearAuthCookies(res);
-  return res
-    .status(HTTP_STATUS.OK)
-    .json(new ApiResponse(HTTP_STATUS.OK, "Logged out successfully"));
-});
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "Logged out successfully")
+  );
+}); 
 
+export const logoutAll = asyncHandler(async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id;
+  const jti = (req as any).user?.jti;
+  const exp = (req as any).user?.exp;
+
+  if (!userId) throw new ApiError(HTTP_STATUS.UNAUTHORIZED, "Please login first");
+
+  // ── 1. Current access token blacklist karo ──
+  if (jti && exp) {
+    const ttl = exp - Math.floor(Date.now() / 1000);
+    if (ttl > 0) await blacklistToken(jti, ttl);
+  }
+
+  // ── 2. tokenVersion increment karo — saare purane JWT turant invalid ──
+  await incrementTokenVersion(userId);
+
+  // ── 3. Sab devices ke refresh tokens delete karo ──
+  await deleteAllRefreshTokens(userId);
+
+  clearAuthCookies(res);
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "Logged out from all devices successfully")
+  );
+});  
 // ================= CREATE PROFILE =================
 const normalizeToArray = (value: any): string[] => {
   if (!value) return [];
@@ -962,6 +1036,50 @@ export const getHomePage = asyncHandler(
           selectedGenres,
         },
       })
+    );
+  }
+);
+
+
+
+export const getLanguagesByProfileId = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { ids } = req.body;
+ 
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      throw new ApiError(HTTP_STATUS.BAD_REQUEST, "ids array is required");
+    }
+ 
+    // 1. Profiles fetch karo
+    const profileList = await db
+      .select()
+      .from(profiles)
+      .where(inArray(profiles.id, ids));
+ 
+    if (!profileList.length) {
+      throw new ApiError(HTTP_STATUS.NOT_FOUND, "No profiles found");
+    }
+ 
+    // 2. Saare languageIds collect karo (unique)
+    const allLanguageIds = [
+      ...new Set(profileList.flatMap((p) => p.languagesIds ?? [])),
+    ];
+ 
+    if (allLanguageIds.length === 0) {
+      return res.status(HTTP_STATUS.OK).json(
+        new ApiResponse(HTTP_STATUS.OK, "No languages found for these profiles", [])
+      );
+    }
+ 
+    // 3. Languages fetch karo
+    const profileLanguages = await db
+      .select()
+      .from(languages)
+      .where(inArray(languages.id, allLanguageIds))
+      .orderBy(asc(languages.name));
+ 
+    return res.status(HTTP_STATUS.OK).json(
+      new ApiResponse(HTTP_STATUS.OK, "Languages fetched successfully", profileLanguages)
     );
   }
 );

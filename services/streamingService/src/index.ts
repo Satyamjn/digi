@@ -5,13 +5,20 @@ import { sql } from "drizzle-orm";
 import { connectPostgresDB } from "./config/db.js";
 dotenv.config();
 import streamingRoutes from "./routes/streamRoutes.js";
+import { connectRedis } from "./utils/redisClient.js";
  
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3005;
 
 app.use(express.json());
-await connectPostgresDB();
+
+
+// ── DB + Redis parallel connect ──
+await Promise.all([
+  connectPostgresDB(),
+  connectRedis(),
+]);
 
 
 

@@ -17,9 +17,10 @@ interface TokenPayload {
   id: string;
   role: string;
   tokenType: TokenType;
+  tokenVersion?: number;
   iat?: number;
   exp?: number;
-}
+} 
 
 interface ActiveKeyResponse {
   kid: string;

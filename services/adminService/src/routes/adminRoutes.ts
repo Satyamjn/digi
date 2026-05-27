@@ -111,6 +111,12 @@ router.get(
   adminController.getUserById,
 );
 
+
+router.patch("/users/:id/ban",   adminController.banUser);
+router.patch("/users/:id/unban", adminController.unbanUser);
+
+router.post("/users/:id/logout-all-devices", adminController.logoutUserAllDevices); // ← ADD
+
 // ================= GENRES =================
 
 router.post("/genres", upload("genre").single("image"), adminController.createGenre);

@@ -1,3 +1,4 @@
+// uploadSchema
 import {
   pgSchema,
   uuid,
@@ -17,7 +18,7 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { Users } from "../AuthService/authSchema.js";
+import { profiles, Users } from "../AuthService/authSchema.js";
 import { genres, languages } from "../AdminService/adminSchema.js";
 
 // =====================================================
@@ -693,6 +694,7 @@ export const watchHistory = streamingService.table(
     userId: uuid("user_id")
       .notNull()
       .references(() => Users.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "cascade" }),
     videoId: uuid("video_id")
       .notNull()
       .references(() => videos.id, { onDelete: "cascade" }),

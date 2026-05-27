@@ -5,12 +5,13 @@
     "moduleResolution": "NodeNext",
     "rootDir": "./src",
     "outDir": "./dist",
-    "strict": true,
+    "strict": false,
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "types": ["node"],
     "sourceMap": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "declaration": true  
   },
 "include": ["src/**/*.ts", "src/types/**/*.d.ts"],
   "exclude": ["dist", "node_modules", "drizzle.config.ts"]

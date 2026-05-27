@@ -1,6 +1,6 @@
 import { pgSchema, uuid, text, boolean, timestamp, integer, bigint, real, jsonb, index, uniqueIndex, pgEnum, varchar, date, inet, } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { Users } from "../AuthService/authSchema.js";
+import { profiles, Users } from "../AuthService/authSchema.js";
 import { genres, languages } from "../AdminService/adminSchema.js";
 // =====================================================
 // UPLOAD SERVICE SCHEMA
@@ -538,6 +538,7 @@ export const watchHistory = streamingService.table("watch_history", {
     userId: uuid("user_id")
         .notNull()
         .references(() => Users.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id").references(() => profiles.id, { onDelete: "cascade" }),
     videoId: uuid("video_id")
         .notNull()
         .references(() => videos.id, { onDelete: "cascade" }),

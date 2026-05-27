@@ -34,11 +34,11 @@ export const verifyOTPSchema = Joi.object({
     "string.base": "OTP must be a string",
     "string.length": "OTP must be exactly 4 characters",
   }),
+  deviceId: Joi.string().optional().default("web"),
 });
 
 export const refreshTokenSchema = Joi.object({
-  refreshToken: Joi.string().required().messages({
-    "any.required": "Refresh token is required",
+  refreshToken: Joi.string().optional().messages({  // required → optional
     "string.base": "Refresh token must be a string",
   }),
 });

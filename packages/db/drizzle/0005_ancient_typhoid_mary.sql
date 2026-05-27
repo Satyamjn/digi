@@ -1,0 +1,2 @@
+ALTER TABLE "streaming_service"."watch_history" ADD COLUMN "profile_id" uuid;--> statement-breakpoint
+ALTER TABLE "streaming_service"."watch_history" ADD CONSTRAINT "watch_history_profile_id_profiles_id_fk" FOREIGN KEY ("profile_id") REFERENCES "auth_service"."profiles"("id") ON DELETE cascade ON UPDATE no action;

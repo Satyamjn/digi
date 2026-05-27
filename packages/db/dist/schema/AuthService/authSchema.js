@@ -1,4 +1,4 @@
-import { pgSchema, uuid, text, boolean, timestamp, index, uniqueIndex, pgEnum, } from "drizzle-orm/pg-core";
+import { pgSchema, uuid, text, boolean, timestamp, index, integer, uniqueIndex, pgEnum, } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 export const authService = pgSchema("auth_service");
 export const roleEnum = pgEnum("role", [
@@ -33,6 +33,7 @@ export const Users = authService.table("auth_users", {
     isDeleted: boolean("is_deleted").default(false),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    tokenVersion: integer("token_version").default(0).notNull(),
 }, (t) => ({
     phoneUnique: uniqueIndex("users_phone_unique").on(t.phone),
     emailUnique: uniqueIndex("users_email_unique").on(t.email),

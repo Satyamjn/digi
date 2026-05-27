@@ -16,6 +16,7 @@
   "license": "ISC",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1016.0",
+    "@digiiplex6112/db": "file:../../packages/db",
     "bcrypt": "^6.0.0",
     "bullmq": "^5.71.1",
     "cookie-parser": "^1.4.7",
@@ -33,9 +34,9 @@
     "nodemailer": "^8.0.4",
     "pd": "^0.8.1",
     "pg": "^8.20.0",
+    "redis": "^5.12.1",
     "tsx": "^4.21.0",
-    "uuid": "^13.0.0",
-    "@digiiplex6112/db": "file:../../packages/db"
+    "uuid": "^13.0.0"
   },
   "devDependencies": {
     "@grpc/grpc-js": "^1.14.3",

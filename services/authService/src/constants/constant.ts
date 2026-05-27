@@ -75,3 +75,5 @@ export const FRONTEND_URL = requiredEnv(
   process.env.FRONTEND_URL,
   "FRONTEND_URL",
 );
+
+export const MAX_SESSIONS = 4; 

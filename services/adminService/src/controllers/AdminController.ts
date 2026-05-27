@@ -89,6 +89,8 @@ export const loginSuperAdmin = asyncHandler(
     const tokens = await generateTokenPair({
       id: admin.id,
       role: admin.role || "SUPER_ADMIN",
+      tokenVersion: admin.tokenVersion ?? 0, // ← ADD
+
     });
 
     setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -277,6 +279,7 @@ export const loginAdmin = asyncHandler(async (req: Request, res: Response) => {
   const tokens = await generateTokenPair({
     id: admin.id,
     role: admin.role || "ADMIN",
+    tokenVersion: admin.tokenVersion ?? 0,
   });
 
   setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -473,6 +476,8 @@ export const loginCreator = asyncHandler(
     const tokens = await generateTokenPair({
       id: creator.id,
       role: creator.role || "CREATOR",
+      tokenVersion: creator.tokenVersion ?? 0, 
+      
     });
 
     setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -1089,5 +1094,98 @@ export const getUserById = asyncHandler(async (req: Request, res: Response) => {
       user,
       profiles: userProfiles,
     }),
+  );
+});
+
+
+
+// ==================== BAN / UNBAN USER ====================
+ 
+export const banUser = asyncHandler(async (req: Request, res: Response) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const { reason } = req.body;
+ 
+  const user = await db.query.Users.findFirst({
+    where: eq(Users.id, id),
+  });
+ 
+  if (!user || user.isDeleted) {
+    throw new ApiError(HTTP_STATUS.NOT_FOUND, "User not found");
+  }
+ 
+  if (!user.isActive) {
+    throw new ApiError(HTTP_STATUS.BAD_REQUEST, "User is already banned");
+  }
+ 
+  const [updated] = await db
+    .update(Users)
+    .set({ isActive: false, updatedAt: new Date() })
+    .where(eq(Users.id, id))
+    .returning({ id: Users.id, isActive: Users.isActive, updatedAt: Users.updatedAt });
+ 
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "User banned successfully", {
+      ...updated,
+      reason: reason || null,
+    })
+  );
+});
+ 
+export const unbanUser = asyncHandler(async (req: Request, res: Response) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const { reason } = req.body;
+ 
+  const user = await db.query.Users.findFirst({
+    where: eq(Users.id, id),
+  });
+ 
+  if (!user || user.isDeleted) {
+    throw new ApiError(HTTP_STATUS.NOT_FOUND, "User not found");
+  }
+ 
+  if (user.isActive) {
+    throw new ApiError(HTTP_STATUS.BAD_REQUEST, "User is already active");
+  }
+ 
+  const [updated] = await db
+    .update(Users)
+    .set({ isActive: true, updatedAt: new Date() })
+    .where(eq(Users.id, id))
+    .returning({ id: Users.id, isActive: Users.isActive, updatedAt: Users.updatedAt });
+ 
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "User unbanned successfully", {
+      ...updated,
+      reason: reason || null,
+    })
+  );
+});  
+
+
+// ==================== LOGOUT ALL DEVICES ====================
+
+export const logoutUserAllDevices = asyncHandler(async (req: Request, res: Response) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+
+  const user = await db.query.Users.findFirst({
+    where: eq(Users.id, id),
+  });
+
+  if (!user || user.isDeleted) {
+    throw new ApiError(HTTP_STATUS.NOT_FOUND, "User not found");
+  }
+
+  await db
+    .update(Users)
+    .set({
+      tokenVersion: (user.tokenVersion ?? 0) + 1, // ← MAGIC LINE
+      updatedAt: new Date(),
+    })
+    .where(eq(Users.id, id));
+
+  return res.status(HTTP_STATUS.OK).json(
+    new ApiResponse(HTTP_STATUS.OK, "User logged out from all devices successfully", {
+      userId: id,
+    })
   );
 });

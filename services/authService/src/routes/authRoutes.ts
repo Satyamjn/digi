@@ -10,7 +10,8 @@ router.post("/otp", validate({ body: userValidator.generateOTPSchema }), authCon
 router.post("/otp/verify", validate({ body: userValidator.verifyOTPSchema }), authController.verifyOTP);
 router.post("/otp/resend", validate({ body: userValidator.generateOTPSchema }), authController.resendOTP);
 router.post("/refresh", validate({ body: userValidator.refreshTokenSchema }), authController.refreshToken);
-router.post("/logout", authController.logout);
+router.post("/logout", authMiddleware, authController.logout);
+router.post("/logout-all", authMiddleware, authController.logoutAll);
 
 // ===== PROFILES =====
 router.post("/profiles", validate({ body: userValidator.createProfileSchema }), authMiddleware, authController.createProfile);
@@ -18,6 +19,8 @@ router.get("/profiles", authMiddleware, authController.getProfiles);
 
 router.get("/genres", authMiddleware, authController.getGenres);
 router.get("/languages", authMiddleware, authController.getLanguages);
+router.post("/languagesprofile", authMiddleware, authController.getLanguagesByProfileId);
+
 
 // ===== FAQS =====
 

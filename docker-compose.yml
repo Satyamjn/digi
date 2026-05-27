@@ -204,7 +204,11 @@ services:
     restart: always
     ports:
       - "8080:8080"
+    environment:
+      REDIS_URL: redis://redis:6379 
     depends_on:
+      redis:                          # ← ADD
+        condition: service_started    # ← ADD
       admin-service:
         condition: service_started
       upload-service:
@@ -219,6 +223,7 @@ services:
         condition: service_started
       streaming-service:
         condition: service_started
+      
     networks:
       - digiplex-network
 

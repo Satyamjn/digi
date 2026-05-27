@@ -4853,6 +4853,23 @@ export declare const db: import("drizzle-orm/node-postgres").NodePgDatabase<{
                 identity: undefined;
                 generated: undefined;
             }, {}, {}>;
+            profileId: import("drizzle-orm/pg-core").PgColumn<{
+                name: "profile_id";
+                tableName: "watch_history";
+                dataType: "string";
+                columnType: "PgUUID";
+                data: string;
+                driverParam: string;
+                notNull: false;
+                hasDefault: false;
+                isPrimaryKey: false;
+                isAutoincrement: false;
+                hasRuntimeDefault: false;
+                enumValues: undefined;
+                baseColumn: never;
+                identity: undefined;
+                generated: undefined;
+            }, {}, {}>;
             videoId: import("drizzle-orm/pg-core").PgColumn<{
                 name: "video_id";
                 tableName: "watch_history";
@@ -6528,6 +6545,23 @@ export declare const db: import("drizzle-orm/node-postgres").NodePgDatabase<{
                 columnType: "PgTimestamp";
                 data: Date;
                 driverParam: string;
+                notNull: true;
+                hasDefault: true;
+                isPrimaryKey: false;
+                isAutoincrement: false;
+                hasRuntimeDefault: false;
+                enumValues: undefined;
+                baseColumn: never;
+                identity: undefined;
+                generated: undefined;
+            }, {}, {}>;
+            tokenVersion: import("drizzle-orm/pg-core").PgColumn<{
+                name: "token_version";
+                tableName: "auth_users";
+                dataType: "number";
+                columnType: "PgInteger";
+                data: number;
+                driverParam: string | number;
                 notNull: true;
                 hasDefault: true;
                 isPrimaryKey: false;

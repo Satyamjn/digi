@@ -1,0 +1,1 @@
+ALTER TABLE "auth_service"."auth_users" ADD COLUMN "full_name" text;

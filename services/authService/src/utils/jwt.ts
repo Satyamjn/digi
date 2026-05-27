@@ -1,6 +1,8 @@
+//jwt.ts
 import { createPrivateKey } from "crypto";
 import jwt, { type JwtPayload, type SignOptions } from "jsonwebtoken";
 import ApiError from "./ApiError.js";
+import { randomUUID } from "crypto";
 import { HTTP_STATUS } from "../constants/constant.js";
 import {
   ACCESS_TOKEN_EXPIRES_IN,
@@ -18,7 +20,10 @@ interface TokenPayload {
   role: string;
   tokenType: TokenType;
   iat?: number;
+    tokenVersion?: number;
   exp?: number;
+   jti?: string;          // ← ADD
+  sessionId?: string;    // ← ADD
 }
 
 interface ActiveKeyResponse {
@@ -98,6 +103,7 @@ const signToken = async (
     {
       ...payload,
       tokenType,
+       jti: randomUUID(), 
     },
     privateKey,
     {

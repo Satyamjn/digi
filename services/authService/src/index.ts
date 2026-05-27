@@ -8,11 +8,11 @@ import authRoutes from "./routes/authRoutes.js";
 import { errorMiddleware } from "./middleware/errorMiddleware.js";
 import { PORT } from "./constants/constant.js";
 import { connectPostgresDB, db, Users } from "@digiiplex6112/db";
-
+import { connectRedis } from "./utils/redisClient.js";
 
 
 dotenv.config();
-
+await connectRedis();
 const app = express();
 const port = PORT || 3001;
 

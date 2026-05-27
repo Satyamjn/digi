@@ -1,6 +1,10 @@
 import Joi from "joi";
 
 export const createSuperAdminSchema = Joi.object({
+       full_name: Joi.string().min(1).optional().messages({
+        "string.base": "Full name must be a string",
+        "string.min": "Full name cannot be empty",
+      }),
     email: Joi.string().email().required().messages({
         "string.base": "Email must be a string",
         "string.email": "Email must be a valid email address",

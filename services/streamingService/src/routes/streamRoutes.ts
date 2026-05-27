@@ -18,15 +18,36 @@ router.post(
   authMiddleware,
   streController.saveWatchProgress,
 );
+
+
 router.post("/session/end", authMiddleware, streController.endStreamingSession);
 router.post("/history", authMiddleware, streController.getWatchHistory);
 
 
-router.get("/content/continue-watching", authMiddleware, stremHomeController.getContinueWatching);
+router.post("/content/continue-watching", authMiddleware, stremHomeController.getContinueWatching); 
  
-router.get("/content/:profileId/top10", authMiddleware, stremHomeController.getTop10);
+
  
-router.get("/content/:profileId/newly-added", authMiddleware, stremHomeController.getNewlyAdded);
- 
-router.get("/content/:profileId/genres", authMiddleware, stremHomeController.getSelectedGenres);
+router.post("/content/:profileId/top10", authMiddleware, stremHomeController.getTop10);
+router.post("/content/:profileId/newly-added", authMiddleware, stremHomeController.getNewlyAdded);
+router.post("/content/:profileId/genres", authMiddleware, stremHomeController.getSelectedGenres);
+router.post(
+  "/content/:profileId/featured",
+  authMiddleware,
+  stremHomeController.getFeaturedContent
+);
+
+
+
+// webseries routes--
+router.get("/webseries/:videoId", authMiddleware, streController.getWebSeriesDetailById);
+
+router.get("/trailers", authMiddleware, streController.getAllTrailers);
+
+router.get("/getAllMusic", authMiddleware, streController.getAllMusic);
+
+
+
+
+
 export default router;
